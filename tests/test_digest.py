@@ -135,9 +135,16 @@ def test_write_daily_digest_highlights_only_current_run_new_jobs(tmp_path: Path)
         db.mark_status(new_job.canonical_url, "extracted", posting=_make_posting(new_job, 9))
         db.finish_run(RunStats(run_id=run2, discovered_count=1, extracted_count=1))
 
-        digest_path = write_daily_digest(db, out_dir, target_date=today)
+        digest_path = write_daily_digest(
+            db,
+            out_dir,
+            target_date=today,
+            failed_sources=["eightfold/Microsoft: 429 Too Many Requests"],
+        )
 
     content = digest_path.read_text(encoding="utf-8")
+    assert "## Failed Sources (Partial Run Warning)" in content
+    assert "eightfold/Microsoft: 429 Too Many Requests" in content
     current_section, rest = content.split("## Top Matches (Score 7–10)", maxsplit=1)
     assert f"## Newly Discovered (Current Run #{run2})" in current_section
     assert "LatestCo" in current_section

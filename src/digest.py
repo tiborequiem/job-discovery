@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -46,6 +47,8 @@ def _format_posting_section(posting: JobPosting) -> list[str]:
 def render_digest_markdown(
     db: Database,
     target_date: date | str | None = None,
+    *,
+    failed_sources: Sequence[str] | None = None,
 ) -> str:
     """Render an idempotent daily Markdown digest from SQLite state."""
     date_str = resolve_target_date(target_date)
@@ -62,18 +65,28 @@ def render_digest_markdown(
     lines: list[str] = [
         f"# Job Discovery Digest — {date_str}",
         "",
-        "## Summary",
-        f"- **Extracted:** {by_status.get('extracted', 0)}",
-        f"- **Filtered out:** {by_status.get('filtered_out', 0)}",
-        f"- **Pending (`discovered`):** {by_status.get('discovered', 0)}",
-        f"- **Failed:** {by_status.get('failed', 0)}",
-        (
-            f"- **Runs:** {summary['runs_count']} | "
-            f"**Tokens (prompt / completion):** "
-            f"{summary['prompt_tokens']} / {summary['completion_tokens']}"
-        ),
-        "",
     ]
+    if failed_sources:
+        lines.append("## Failed Sources (Partial Run Warning)")
+        lines.append("")
+        lines.extend(f"- {err}" for err in failed_sources)
+        lines.append("")
+
+    lines.extend(
+        [
+            "## Summary",
+            f"- **Extracted:** {by_status.get('extracted', 0)}",
+            f"- **Filtered out:** {by_status.get('filtered_out', 0)}",
+            f"- **Pending (`discovered`):** {by_status.get('discovered', 0)}",
+            f"- **Failed:** {by_status.get('failed', 0)}",
+            (
+                f"- **Runs:** {summary['runs_count']} | "
+                f"**Tokens (prompt / completion):** "
+                f"{summary['prompt_tokens']} / {summary['completion_tokens']}"
+            ),
+            "",
+        ]
+    )
 
     if latest_run is not None:
         lines.append(f"## Newly Discovered (Current Run #{latest_run['id']})")
@@ -125,12 +138,18 @@ def write_daily_digest(
     db: Database,
     output_dir: Path | str,
     target_date: date | str | None = None,
+    *,
+    failed_sources: Sequence[str] | None = None,
 ) -> Path:
     """Generate and write `output/YYYY-MM-DD.md` idempotently from SQLite."""
     date_str = resolve_target_date(target_date)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     digest_path = out_dir / f"{date_str}.md"
-    content = render_digest_markdown(db, target_date=date_str)
+    content = render_digest_markdown(
+        db,
+        target_date=date_str,
+        failed_sources=failed_sources,
+    )
     digest_path.write_text(content, encoding="utf-8")
     return digest_path
