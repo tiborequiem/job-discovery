@@ -1,0 +1,1307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job Discovery — Local Triage Viewer</title>
+  <style>
+    :root {
+      --bg-canvas: #f6f7f9;
+      --bg-surface: #ffffff;
+      --bg-subtle: #eef1f5;
+      --bg-hover: #f1f5f9;
+      --bg-selected: #e6f4f1;
+      --border: #dce1e8;
+      --border-strong: #c5cdd8;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #475569;
+      --accent: #0d5c55;
+      --accent-hover: #0a4742;
+      --accent-soft: #ccfbf1;
+      --accent-ink: #134e4a;
+      --saved-bg: #fef3c7;
+      --saved-ink: #92400e;
+      --applied-bg: #d1fae5;
+      --applied-ink: #065f46;
+      --danger-bg: #fee2e2;
+      --danger-ink: #991b1b;
+      --warn-bg: #ffedd5;
+      --warn-ink: #9a3412;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --radius: 8px;
+      --radius-sm: 6px;
+      --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 100%;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 1rem;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection {
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 12px 20px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.125rem;
+      height: 2.125rem;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.375rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .meta-strip {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      color: var(--text-secondary);
+      font-size: 0.875rem;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .dot-sep {
+      color: var(--border-strong);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+
+    /* Buttons */
+    button, .btn-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      height: 2.375rem;
+      padding: 0 0.875rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+      white-space: nowrap;
+    }
+
+    button:hover:not(:disabled), .btn-link:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    button:active:not(:disabled), .btn-link:active {
+      background: var(--bg-subtle);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: #ffffff;
+    }
+
+    .btn-active-saved {
+      background: var(--saved-bg);
+      border-color: #f59e0b;
+      color: var(--saved-ink);
+    }
+
+    .btn-active-applied {
+      background: var(--applied-bg);
+      border-color: #10b981;
+      color: var(--applied-ink);
+    }
+
+    .btn-active-hidden {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--text-muted);
+    }
+
+    .status-dot.running {
+      background: #16a34a;
+      box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.2);
+    }
+
+    .status-dot.failed {
+      background: #dc2626;
+    }
+
+    /* Collapsible Run Log Drawer */
+    .log-drawer {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-bottom: 1px solid #1e293b;
+      padding: 12px 20px;
+      display: none;
+    }
+
+    .log-drawer.open {
+      display: block;
+    }
+
+    .log-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.5rem;
+      font-size: 0.875rem;
+      color: #cbd5e1;
+    }
+
+    .log-box {
+      margin: 0;
+      max-height: 15rem;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #f1f5f9;
+    }
+
+    /* Filter toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.75rem 1.25rem;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tabs {
+      display: inline-flex;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px;
+      gap: 2px;
+      overflow-x: auto;
+    }
+
+    .tab-btn {
+      height: 2rem;
+      padding: 0 0.75rem;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.875rem;
+      font-weight: 500;
+      border-radius: 4px;
+    }
+
+    .tab-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text);
+    }
+
+    .tab-btn[aria-selected="true"],
+    .tab-btn[aria-selected="true"]:hover:not(:disabled) {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .tab-btn[aria-selected="true"]:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    .tab-count {
+      font-variant-numeric: tabular-nums;
+      font-size: 0.8125rem;
+    }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      flex: 1;
+      justify-content: flex-end;
+    }
+
+    .search-wrap {
+      position: relative;
+      min-width: 14rem;
+      flex: 1;
+      max-width: 22rem;
+    }
+
+    .search-wrap svg {
+      position: absolute;
+      left: 0.65rem;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    input[type="search"], select {
+      height: 2.25rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.875rem;
+    }
+
+    input[type="search"] {
+      width: 100%;
+      padding: 0 0.75rem 0 2.1rem;
+    }
+
+    select {
+      padding: 0 0.6rem;
+      cursor: pointer;
+    }
+
+    /* Main split workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(22rem, 30rem) 1fr;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .list-pane {
+      border-right: 1px solid var(--border);
+      background: var(--bg-surface);
+      overflow-y: auto;
+      height: 100%;
+      min-height: 0;
+    }
+
+    .detail-pane {
+      background: var(--bg-canvas);
+      overflow-y: auto;
+      height: 100%;
+      min-height: 0;
+      padding: 20px 24px 32px;
+    }
+
+    .job-row {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      width: 100%;
+      text-align: left;
+      height: auto;
+      padding: 0.95rem 1.1rem;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      background: var(--bg-surface);
+      align-items: stretch;
+      white-space: normal;
+    }
+
+    .job-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .job-row.selected {
+      background: var(--bg-selected);
+    }
+
+    .row-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .row-title {
+      font-size: 0.975rem;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.4;
+    }
+
+    .score-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 2.75rem;
+      height: 1.625rem;
+      padding: 0 0.55rem;
+      border-radius: 999px;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .score-pill-lg {
+      height: 2rem;
+      padding: 0 0.75rem;
+      font-size: 0.9rem;
+    }
+
+    .score-high {
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+    }
+
+    .score-mid {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+
+    .score-low {
+      background: #f1f5f9;
+      color: var(--text-secondary);
+    }
+
+    .row-sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.125rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .tag-saved {
+      background: var(--saved-bg);
+      color: var(--saved-ink);
+      border-color: #fde68a;
+    }
+
+    .tag-applied {
+      background: var(--applied-bg);
+      color: var(--applied-ink);
+      border-color: #a7f3d0;
+    }
+
+    .tag-hidden {
+      background: #f1f5f9;
+      color: var(--text-muted);
+    }
+
+    .tag-new {
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+      border-color: #99f6e4;
+    }
+
+    .run-banner {
+      padding: 0.65rem 1.1rem;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.825rem;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .run-banner strong {
+      color: var(--text);
+    }
+
+    /* Detail card */
+    .detail-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.625rem 1.75rem;
+      box-shadow: var(--shadow-sm);
+      max-width: 58rem;
+    }
+
+    .detail-head {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 1rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .detail-head > div {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .detail-title {
+      margin: 0 0 0.45rem;
+      font-size: 1.55rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.28;
+    }
+
+    .detail-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      color: var(--text-secondary);
+      font-size: 0.92rem;
+    }
+
+    .detail-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 1rem;
+    }
+
+    .detail-section {
+      margin-top: 1.35rem;
+    }
+
+    .detail-section h3 {
+      margin: 0 0 0.5rem;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .detail-summary {
+      margin: 0;
+      max-width: 68ch;
+      color: var(--text);
+      font-size: 1rem;
+      line-height: 1.65;
+    }
+
+    .skills-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+
+    .skill-chip {
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      background: var(--bg-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .bullet-list {
+      margin: 0;
+      padding-left: 1.25rem;
+      max-width: 68ch;
+      color: var(--text);
+      font-size: 0.975rem;
+      line-height: 1.6;
+    }
+
+    .bullet-list li {
+      margin-bottom: 0.35rem;
+    }
+
+    .red-flag-box {
+      padding: 0.9rem 1rem;
+      border-radius: var(--radius-sm);
+      background: var(--warn-bg);
+      border: 1px solid #fed7aa;
+      color: var(--warn-ink);
+    }
+
+    .red-flag-box h3 {
+      color: var(--warn-ink);
+    }
+
+    .red-flag-box .bullet-list {
+      color: var(--warn-ink);
+    }
+
+    .empty-state, .error-banner {
+      padding: 2rem 1.25rem;
+      text-align: center;
+      color: var(--text-secondary);
+    }
+
+    .empty-state h2 {
+      margin: 0 0 0.45rem;
+      font-size: 1.2rem;
+      color: var(--text);
+    }
+
+    .empty-state p {
+      margin: 0 0 1rem;
+      font-size: 0.95rem;
+    }
+
+    .error-banner {
+      background: var(--danger-bg);
+      color: var(--danger-ink);
+      border: 1px solid #fecaca;
+      border-radius: var(--radius-sm);
+      margin: 1rem;
+      padding: 0.75rem 1rem;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .kbd-hint {
+      margin-top: 1.25rem;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 0.1rem 0.35rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+    }
+
+    @media (max-width: 900px) {
+      .app {
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+      }
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      .list-pane, .detail-pane {
+        height: auto;
+        max-height: none;
+      }
+      .list-pane {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        max-height: 46vh;
+      }
+      .meta-strip {
+        display: none;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .topbar {
+        padding: 10px 14px;
+      }
+      .topbar-actions {
+        width: 100%;
+        flex-wrap: wrap;
+      }
+      .toolbar {
+        padding: 10px 14px;
+      }
+      .tabs {
+        flex-wrap: wrap;
+        width: 100%;
+      }
+      .tab-btn {
+        padding: 0 8px;
+      }
+      .detail-pane {
+        padding: 14px;
+      }
+      .detail-card {
+        padding: 16px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+            <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"></path>
+          </svg>
+        </span>
+        <h1>Job Discovery</h1>
+        <div class="meta-strip" id="metaStrip">Loading stats...</div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="toggleLogsBtn" aria-expanded="false">
+          <span class="status-dot" id="runStatusDot"></span>
+          <span>Run Logs</span>
+        </button>
+        <button type="button" id="dryRunBtn">Dry Run</button>
+        <button type="button" id="liveRunBtn" class="btn-primary">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+          <span>Run Discovery</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="log-drawer" id="logDrawer" aria-label="Pipeline run logs">
+      <div class="log-header">
+        <span id="logStatusLabel">Idle</span>
+        <button type="button" id="closeLogsBtn" style="height: 24px; padding: 0 8px; font-size: 12px; background: #1e293b; border-color: #334155; color: #e2e8f0;">Close</button>
+      </div>
+      <pre class="log-box" id="logBox">No run started from the UI yet.</pre>
+    </section>
+
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="Job triage status">
+        <button type="button" class="tab-btn" role="tab" data-status="current_run" aria-selected="false">
+          Current Run <span class="tab-count" id="countCurrentRun">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" data-status="active" aria-selected="true">
+          Active <span class="tab-count" id="countActive">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" data-status="inbox" aria-selected="false">
+          Inbox <span class="tab-count" id="countInbox">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" data-status="saved" aria-selected="false">
+          Saved <span class="tab-count" id="countSaved">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" data-status="applied" aria-selected="false">
+          Applied <span class="tab-count" id="countApplied">0</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" data-status="hidden" aria-selected="false">
+          Hidden <span class="tab-count" id="countHidden">0</span>
+        </button>
+      </div>
+
+      <div class="filters">
+        <div class="search-wrap">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="search" id="searchInput" placeholder="Search title, company, skill... (/)" aria-label="Search jobs" />
+        </div>
+
+        <select id="minScoreSelect" aria-label="Minimum fit score">
+          <option value="1">Score: All</option>
+          <option value="9">Score: 9+</option>
+          <option value="8">Score: 8+</option>
+          <option value="7">Score: 7+</option>
+          <option value="6">Score: 6+</option>
+          <option value="5">Score: 5+</option>
+        </select>
+
+        <select id="sourceSelect" aria-label="Filter by source">
+          <option value="">Source: All</option>
+        </select>
+
+        <select id="remoteSelect" aria-label="Filter by remote policy">
+          <option value="">Remote: All</option>
+          <option value="remote">Remote</option>
+          <option value="hybrid">Hybrid</option>
+          <option value="onsite">Onsite</option>
+          <option value="unknown">Unknown</option>
+        </select>
+
+        <select id="dateSelect" aria-label="Filter by date">
+          <option value="">Date: All</option>
+        </select>
+      </div>
+    </div>
+
+    <main class="workspace">
+      <section class="list-pane" id="listPane" aria-label="Extracted job list">
+        <div class="empty-state">Loading jobs...</div>
+      </section>
+      <section class="detail-pane" id="detailPane" aria-label="Selected job details">
+        <div class="empty-state">
+          <h2>Select a job</h2>
+          <p>Choose an extracted job from the list to inspect match reasons, red flags, and apply links.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      jobs: [],
+      counts: { active: 0, inbox: 0, saved: 0, applied: 0, hidden: 0 },
+      currentRun: { count: 0, run: null },
+      selectedUrl: null,
+      filters: {
+        user_status: "active",
+        q: "",
+        min_score: "1",
+        source: "",
+        remote_policy: "",
+        date: ""
+      },
+      runPollTimer: null,
+      wasRunning: false
+    };
+
+    const el = {
+      metaStrip: document.getElementById("metaStrip"),
+      listPane: document.getElementById("listPane"),
+      detailPane: document.getElementById("detailPane"),
+      searchInput: document.getElementById("searchInput"),
+      minScoreSelect: document.getElementById("minScoreSelect"),
+      sourceSelect: document.getElementById("sourceSelect"),
+      remoteSelect: document.getElementById("remoteSelect"),
+      dateSelect: document.getElementById("dateSelect"),
+      dryRunBtn: document.getElementById("dryRunBtn"),
+      liveRunBtn: document.getElementById("liveRunBtn"),
+      toggleLogsBtn: document.getElementById("toggleLogsBtn"),
+      closeLogsBtn: document.getElementById("closeLogsBtn"),
+      logDrawer: document.getElementById("logDrawer"),
+      logStatusLabel: document.getElementById("logStatusLabel"),
+      logBox: document.getElementById("logBox"),
+      runStatusDot: document.getElementById("runStatusDot"),
+      countCurrentRun: document.getElementById("countCurrentRun"),
+      countActive: document.getElementById("countActive"),
+      countInbox: document.getElementById("countInbox"),
+      countSaved: document.getElementById("countSaved"),
+      countApplied: document.getElementById("countApplied"),
+      countHidden: document.getElementById("countHidden")
+    };
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+
+    function scoreClass(score) {
+      if (score >= 8) return "score-high";
+      if (score >= 5) return "score-mid";
+      return "score-low";
+    }
+
+    function statusTag(userStatus) {
+      if (userStatus === "saved") return '<span class="tag tag-saved">Saved</span>';
+      if (userStatus === "applied") return '<span class="tag tag-applied">Applied</span>';
+      if (userStatus === "hidden") return '<span class="tag tag-hidden">Hidden</span>';
+      return "";
+    }
+
+    function formatShortDate(isoStr) {
+      if (!isoStr) return "";
+      const match = String(isoStr).match(/^(\d{4}-\d{2}-\d{2})/);
+      return match ? match[1] : String(isoStr);
+    }
+
+    function formatRunTimestamp(isoStr) {
+      if (!isoStr) return "";
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return formatShortDate(isoStr);
+      return dt.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    }
+
+    function syncSelectOptions(selectEl, values, defaultLabel, currentVal) {
+      const options = [`<option value="">${escapeHtml(defaultLabel)}</option>`];
+      for (const val of values) {
+        const selected = val === currentVal ? " selected" : "";
+        options.push(`<option value="${escapeHtml(val)}"${selected}>${escapeHtml(val)}</option>`);
+      }
+      selectEl.innerHTML = options.join("");
+    }
+
+    async function fetchJobs() {
+      const params = new URLSearchParams();
+      for (const [k, v] of Object.entries(state.filters)) {
+        if (v) params.set(k, v);
+      }
+
+      try {
+        const res = await fetch(`/api/jobs?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        state.jobs = data.jobs || [];
+        state.counts = data.counts || state.counts;
+        state.currentRun = data.current_run || { count: 0, run: null };
+
+        el.countCurrentRun.textContent = state.currentRun.count ?? 0;
+        el.countActive.textContent = state.counts.active ?? 0;
+        el.countInbox.textContent = state.counts.inbox ?? 0;
+        el.countSaved.textContent = state.counts.saved ?? 0;
+        el.countApplied.textContent = state.counts.applied ?? 0;
+        el.countHidden.textContent = state.counts.hidden ?? 0;
+
+        const stats = data.stats || {};
+        const promptTok = (stats.total_prompt_tokens || 0).toLocaleString();
+        const compTok = (stats.total_completion_tokens || 0).toLocaleString();
+        el.metaStrip.innerHTML = `
+          <span>${stats.total_jobs ?? 0} tracked</span>
+          <span class="dot-sep">/</span>
+          <span>${stats.total_runs ?? 0} runs</span>
+          <span class="dot-sep">/</span>
+          <span>${promptTok} / ${compTok} tokens</span>
+        `;
+
+        if (data.facets) {
+          syncSelectOptions(el.sourceSelect, data.facets.sources || [], "Source: All", state.filters.source);
+          syncSelectOptions(el.dateSelect, data.facets.dates || [], "Date: All", state.filters.date);
+        }
+
+        if (!state.jobs.some((j) => j.canonical_url === state.selectedUrl)) {
+          state.selectedUrl = state.jobs.length ? state.jobs[0].canonical_url : null;
+        }
+        renderList();
+        renderDetail();
+      } catch (err) {
+        el.listPane.innerHTML = `
+          <div class="error-banner">
+            <span>Failed to load jobs (${escapeHtml(err.message)}).</span>
+            <button type="button" onclick="fetchJobs()">Retry</button>
+          </div>
+        `;
+      }
+    }
+
+    function renderList() {
+      const runInfo = state.currentRun && state.currentRun.run;
+      const runBanner =
+        state.filters.user_status === "current_run"
+          ? runInfo
+            ? `<div class="run-banner">
+                 <span><strong>Run #${escapeHtml(runInfo.id)}</strong> &middot; ${escapeHtml(formatRunTimestamp(runInfo.started_at))}</span>
+                 <span>${state.currentRun.count ?? 0} newly discovered</span>
+               </div>`
+            : `<div class="run-banner"><span>No pipeline runs recorded yet.</span></div>`
+          : "";
+
+      if (!state.jobs.length) {
+        const emptyMsg =
+          state.filters.user_status === "current_run"
+            ? "No newly discovered jobs match your current filters from the latest run."
+            : "Adjust your search, score threshold, or triage tab to view other roles.";
+        el.listPane.innerHTML = `${runBanner}
+          <div class="empty-state">
+            <h2>No matching jobs</h2>
+            <p>${emptyMsg}</p>
+            <button type="button" id="resetFiltersBtn">Reset filters</button>
+          </div>
+        `;
+        const resetBtn = document.getElementById("resetFiltersBtn");
+        if (resetBtn) {
+          resetBtn.addEventListener("click", resetFilters);
+        }
+        return;
+      }
+
+      el.listPane.innerHTML = runBanner + state.jobs
+        .map((job) => {
+          const isSelected = job.canonical_url === state.selectedUrl;
+          const loc = job.location || "Unspecified";
+          const postedShort = formatShortDate(job.posted_at);
+          const dateMeta = postedShort
+            ? `posted ${escapeHtml(postedShort)}`
+            : `seen ${escapeHtml(job.first_seen_date)}`;
+          const currentTag = job.is_current_run ? '<span class="tag tag-new">New</span>' : "";
+          return `
+            <button type="button" class="job-row ${isSelected ? "selected" : ""}" data-url="${escapeHtml(job.canonical_url)}">
+              <div class="row-top">
+                <span class="row-title">${escapeHtml(job.title)}</span>
+                <span class="score-pill ${scoreClass(job.fit_score)}">${job.fit_score}/10</span>
+              </div>
+              <div class="row-sub">
+                <strong>${escapeHtml(job.company)}</strong>
+                <span class="dot-sep">&middot;</span>
+                <span>${escapeHtml(loc)}</span>
+              </div>
+              <div class="row-sub">
+                <span class="tag">${escapeHtml(job.remote_policy)}</span>
+                <span class="tag">${escapeHtml(job.source)}</span>
+                <span>${dateMeta}</span>
+                ${currentTag}
+                ${statusTag(job.user_status)}
+              </div>
+            </button>
+          `;
+        })
+        .join("");
+
+      el.listPane.querySelectorAll(".job-row").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.selectedUrl = btn.dataset.url;
+          renderList();
+          renderDetail();
+        });
+      });
+    }
+
+    function renderDetail() {
+      const job = state.jobs.find((j) => j.canonical_url === state.selectedUrl);
+      if (!job) {
+        el.detailPane.innerHTML = `
+          <div class="empty-state">
+            <h2>No job selected</h2>
+            <p>Select a role from the list, or run discovery to fetch new matches.</p>
+          </div>
+        `;
+        return;
+      }
+
+      const loc = job.location || "Unspecified";
+      const salary = job.salary_range ? `<span>&middot; ${escapeHtml(job.salary_range)}</span>` : "";
+      const postedShort = formatShortDate(job.posted_at);
+      const postedSpan = postedShort ? `<span>&middot; posted ${escapeHtml(postedShort)}</span>` : "";
+      const currentBadge = job.is_current_run ? `<span class="tag tag-new">Current Run</span>` : "";
+      const skillsHtml = (job.skills || []).length
+        ? `<div class="detail-section">
+             <h3>Skills</h3>
+             <div class="skills-wrap">${job.skills.map((s) => `<span class="skill-chip">${escapeHtml(s)}</span>`).join("")}</div>
+           </div>`
+        : "";
+
+      const matchHtml = (job.match_reasons || []).length
+        ? `<div class="detail-section">
+             <h3>Match Reasons</h3>
+             <ul class="bullet-list">${job.match_reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
+           </div>`
+        : "";
+
+      const flagsHtml = (job.red_flags || []).length
+        ? `<div class="detail-section red-flag-box">
+             <h3>Red Flags</h3>
+             <ul class="bullet-list">${job.red_flags.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>
+           </div>`
+        : "";
+
+      el.detailPane.innerHTML = `
+        <article class="detail-card">
+          <div class="detail-head">
+            <div>
+              <h2 class="detail-title">${escapeHtml(job.title)}</h2>
+              <div class="detail-meta">
+                <strong>${escapeHtml(job.company)}</strong>
+                <span>&middot; ${escapeHtml(loc)}</span>
+                <span>&middot; ${escapeHtml(job.remote_policy)}</span>
+                ${salary}
+                <span>&middot; ${escapeHtml(job.source)} (seen ${escapeHtml(job.first_seen_date)})</span>
+                ${postedSpan}
+                ${currentBadge}
+              </div>
+              <div class="detail-actions">
+                <a class="btn-link btn-primary" href="${escapeHtml(job.canonical_url)}" target="_blank" rel="noopener noreferrer">
+                  <span>Open Posting</span>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    <polyline points="15 3 21 3 21 9"></polyline>
+                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                  </svg>
+                </a>
+                <button type="button" data-action-status="saved" class="${job.user_status === "saved" ? "btn-active-saved" : ""}">Save</button>
+                <button type="button" data-action-status="applied" class="${job.user_status === "applied" ? "btn-active-applied" : ""}">Applied</button>
+                <button type="button" data-action-status="hidden" class="${job.user_status === "hidden" ? "btn-active-hidden" : ""}">Hide</button>
+                ${job.user_status !== "inbox" ? `<button type="button" data-action-status="inbox">Move to Inbox</button>` : ""}
+              </div>
+            </div>
+            <span class="score-pill score-pill-lg ${scoreClass(job.fit_score)}">
+              ${job.fit_score} / 10
+            </span>
+          </div>
+
+          <div class="detail-section">
+            <h3>Summary</h3>
+            <p class="detail-summary">${escapeHtml(job.summary)}</p>
+          </div>
+
+          ${skillsHtml}
+          ${matchHtml}
+          ${flagsHtml}
+
+          <div class="kbd-hint">
+            Shortcuts: <kbd>j</kbd>/<kbd>k</kbd> next/prev &middot; <kbd>s</kbd> save &middot; <kbd>a</kbd> applied &middot; <kbd>h</kbd> hide &middot; <kbd>/</kbd> search
+          </div>
+        </article>
+      `;
+
+      el.detailPane.querySelectorAll("[data-action-status]").forEach((btn) => {
+        btn.addEventListener("click", () => updateJobStatus(job.canonical_url, btn.dataset.actionStatus));
+      });
+    }
+
+    async function updateJobStatus(canonicalUrl, newStatus) {
+      try {
+        const res = await fetch("/api/jobs/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ canonical_url: canonicalUrl, user_status: newStatus })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await fetchJobs();
+      } catch (err) {
+        alert(`Failed to update status: ${err.message}`);
+      }
+    }
+
+    async function triggerRun(dryRun) {
+      el.logDrawer.classList.add("open");
+      el.toggleLogsBtn.setAttribute("aria-expanded", "true");
+      try {
+        const res = await fetch("/api/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dry_run: dryRun })
+        });
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload.error || `HTTP ${res.status}`);
+        }
+        await pollRunStatus();
+      } catch (err) {
+        el.logStatusLabel.textContent = `Could not start run: ${err.message}`;
+      }
+    }
+
+    async function pollRunStatus() {
+      try {
+        const res = await fetch("/api/run/status");
+        if (!res.ok) return;
+        const status = await res.json();
+
+        el.dryRunBtn.disabled = status.running;
+        el.liveRunBtn.disabled = status.running;
+        el.runStatusDot.className = "status-dot" + (status.running ? " running" : (status.exit_code && status.exit_code !== 0 ? " failed" : ""));
+
+        if (status.running) {
+          el.logStatusLabel.textContent = `Running (${status.dry_run ? "dry-run" : "live"})...`;
+          if (!state.runPollTimer) {
+            state.runPollTimer = setInterval(pollRunStatus, 1200);
+          }
+        } else {
+          if (state.runPollTimer) {
+            clearInterval(state.runPollTimer);
+            state.runPollTimer = null;
+          }
+          if (status.finished_at) {
+            el.logStatusLabel.textContent = `Last run (${status.dry_run ? "dry-run" : "live"}) exited with code ${status.exit_code}`;
+          } else {
+            el.logStatusLabel.textContent = "Idle";
+          }
+          if (state.wasRunning) {
+            await fetchJobs();
+          }
+        }
+        state.wasRunning = status.running;
+
+        if ((status.logs || []).length) {
+          el.logBox.textContent = status.logs.join("\n");
+          el.logBox.scrollTop = el.logBox.scrollHeight;
+        }
+      } catch {
+        /* ignore transient poll failures */
+      }
+    }
+
+    function resetFilters() {
+      state.filters = {
+        user_status: "active",
+        q: "",
+        min_score: "1",
+        source: "",
+        remote_policy: "",
+        date: ""
+      };
+      el.searchInput.value = "";
+      el.minScoreSelect.value = "1";
+      el.sourceSelect.value = "";
+      el.remoteSelect.value = "";
+      el.dateSelect.value = "";
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.setAttribute("aria-selected", b.dataset.status === "active" ? "true" : "false");
+      });
+      fetchJobs();
+    }
+
+    // Filter listeners
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", "false"));
+        btn.setAttribute("aria-selected", "true");
+        state.filters.user_status = btn.dataset.status;
+        fetchJobs();
+      });
+    });
+
+    let searchTimer = null;
+    el.searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.filters.q = el.searchInput.value;
+        fetchJobs();
+      }, 150);
+    });
+
+    el.minScoreSelect.addEventListener("change", () => {
+      state.filters.min_score = el.minScoreSelect.value;
+      fetchJobs();
+    });
+    el.sourceSelect.addEventListener("change", () => {
+      state.filters.source = el.sourceSelect.value;
+      fetchJobs();
+    });
+    el.remoteSelect.addEventListener("change", () => {
+      state.filters.remote_policy = el.remoteSelect.value;
+      fetchJobs();
+    });
+    el.dateSelect.addEventListener("change", () => {
+      state.filters.date = el.dateSelect.value;
+      fetchJobs();
+    });
+
+    el.dryRunBtn.addEventListener("click", () => triggerRun(true));
+    el.liveRunBtn.addEventListener("click", () => triggerRun(false));
+    el.toggleLogsBtn.addEventListener("click", () => {
+      const isOpen = el.logDrawer.classList.toggle("open");
+      el.toggleLogsBtn.setAttribute("aria-expanded", String(isOpen));
+    });
+    el.closeLogsBtn.addEventListener("click", () => {
+      el.logDrawer.classList.remove("open");
+      el.toggleLogsBtn.setAttribute("aria-expanded", "false");
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (e.target.matches("input, select, textarea")) {
+        if (e.key === "Escape") e.target.blur();
+        return;
+      }
+      if (e.key === "/") {
+        e.preventDefault();
+        el.searchInput.focus();
+        return;
+      }
+      if (!state.jobs.length) return;
+      const idx = state.jobs.findIndex((j) => j.canonical_url === state.selectedUrl);
+      if (e.key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = state.jobs[Math.min(state.jobs.length - 1, Math.max(0, idx + 1))];
+        state.selectedUrl = next.canonical_url;
+        renderList();
+        renderDetail();
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const prev = state.jobs[Math.max(0, idx - 1)];
+        state.selectedUrl = prev.canonical_url;
+        renderList();
+        renderDetail();
+      } else if (state.selectedUrl && e.key === "s") {
+        updateJobStatus(state.selectedUrl, "saved");
+      } else if (state.selectedUrl && e.key === "a") {
+        updateJobStatus(state.selectedUrl, "applied");
+      } else if (state.selectedUrl && e.key === "h") {
+        updateJobStatus(state.selectedUrl, "hidden");
+      }
+    });
+
+    fetchJobs();
+    pollRunStatus();
+  </script>
+</body>
+</html>

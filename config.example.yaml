@@ -1,0 +1,72 @@
+target_roles:
+  - "Backend Engineer"
+  - "Software Engineer"
+  - "Platform Engineer"
+
+filters:
+  include_title_keywords:
+    - "backend"
+    - "software"
+    - "platform"
+    - "python"
+    - "systems"
+    - "infrastructure"
+    - "api"
+  exclude_title_keywords:
+    - "intern"
+    - "internship"
+    - "sales"
+    - "recruiter"
+    - "marketing"
+    - "account executive"
+    - "director"
+    - "vp "
+  locations:
+    - "remote"
+    - "europe"
+    - "germany"
+    - "berlin"
+    - "london"
+  allow_empty_location: true
+  max_age_days: 14
+
+limits:
+  max_input_chars: 8000
+  scraper_concurrency: 3
+
+ats_boards:
+  greenhouse:
+    - "stripe"
+    - "gitlab"
+  lever:
+    - "spotify"
+  ashby:
+    - "linear"
+    - "ramp"
+
+searxng:
+  enabled: false
+  queries:
+    - '"Backend Engineer" remote careers'
+    - '"Platform Engineer" remote jobs'
+  time_range: "week"
+  max_results_per_query: 15
+  blocked_domains:
+    - "linkedin.com"
+    - "indeed.com"
+
+telegram:
+  enabled: false
+  max_age_days: 7
+  channels: []
+
+portals:
+  enabled: false
+  theintern:
+    enabled: false
+  amazon:
+    enabled: false
+    country_codes:
+      - "EGY"
+  eightfold: []
+  workday: []

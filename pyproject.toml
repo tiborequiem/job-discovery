@@ -1,0 +1,27 @@
+[project]
+name = "job-discovery"
+version = "0.1.0"
+description = "Lightweight, deterministic, once-a-day job discovery CLI"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27.0",
+    "openai>=1.50.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "python-dotenv>=1.0.1",
+    "pyyaml>=6.0.1",
+    "typer>=0.12.3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2.0",
+]
+
+[project.scripts]
+job-discovery = "src.cli:app"
+job-discovery-ui = "src.web:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
