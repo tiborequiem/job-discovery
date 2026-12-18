@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import random
 import re
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -46,6 +49,51 @@ def _parse_epoch_seconds(value: int | float | None) -> datetime | None:
         return datetime.fromtimestamp(float(value), tz=UTC)
     except (ValueError, TypeError, OverflowError):
         return None
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """Parse HTTP `Retry-After` header (seconds or HTTP-date) into delay seconds."""
+    if not value:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        return max(0.0, float(cleaned))
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(cleaned)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(0.0, (dt - datetime.now(UTC)).total_seconds())
+        except Exception:
+            return None
+
+
+def _get_with_backoff(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    max_retries: int = 3,
+    base_delay: float = 2.0,
+    max_delay: float = 60.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> httpx.Response:
+    """Perform an HTTP GET retrying 429/503 with `Retry-After` + jittered exponential backoff."""
+    for attempt in range(max_retries + 1):
+        resp = client.get(url, params=params)
+        if resp.status_code not in (429, 503):
+            resp.raise_for_status()
+            return resp
+        if attempt == max_retries:
+            resp.raise_for_status()
+
+        retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+        backoff = min(max_delay, base_delay * (2**attempt)) + random.uniform(0.2, 1.0)
+        wait_for = min(max_delay, retry_after) if retry_after is not None else backoff
+        sleep_fn(wait_for)
+    raise AssertionError("Unreachable")  # pragma: no cover
 
 
 def _parse_amazon_date(value: str | None) -> datetime | None:
@@ -237,6 +285,8 @@ def fetch_eightfold_portal(
     cfg: EightfoldPortalConfig,
     *,
     should_enrich: Callable[[RawJob], bool] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    query_delay_range: tuple[float, float] = (1.5, 3.0),
 ) -> list[RawJob]:
     """Fetch public jobs from an Eightfold AI career portal (`api/pcsx/search`)."""
     base = cfg.base_url.rstrip("/")
@@ -245,8 +295,12 @@ def fetch_eightfold_portal(
 
     jobs: list[RawJob] = []
     seen_urls: set[str] = set()
+    queries = cfg.queries or [""]
 
-    for query in cfg.queries or [""]:
+    for idx, query in enumerate(queries):
+        if idx > 0 and query_delay_range[1] > 0:
+            sleep_fn(random.uniform(*query_delay_range))
+
         params: dict[str, Any] = {
             "domain": cfg.domain,
             "query": query,
@@ -256,8 +310,7 @@ def fetch_eightfold_portal(
         if cfg.location.strip():
             params["location"] = cfg.location.strip()
 
-        resp = client.get(search_url, params=params)
-        resp.raise_for_status()
+        resp = _get_with_backoff(client, search_url, params=params, sleep_fn=sleep_fn)
         payload: dict[str, Any] = resp.json()
         positions = payload.get("data", {}).get("positions", [])
 
@@ -296,15 +349,17 @@ def fetch_eightfold_portal(
 
             if pos_id is not None and (should_enrich is None or should_enrich(job)):
                 try:
-                    detail_resp = client.get(
+                    detail_resp = _get_with_backoff(
+                        client,
                         details_url,
                         params={"position_id": pos_id, "domain": cfg.domain, "hl": "en"},
+                        max_retries=2,
+                        sleep_fn=sleep_fn,
                     )
-                    if detail_resp.status_code == 200:
-                        detail_data = detail_resp.json().get("data") or {}
-                        desc_html = str(detail_data.get("jobDescription") or "")
-                        if desc_html:
-                            job = job.model_copy(update={"description_text": html_to_text(desc_html)})
+                    detail_data = detail_resp.json().get("data") or {}
+                    desc_html = str(detail_data.get("jobDescription") or "")
+                    if desc_html:
+                        job = job.model_copy(update={"description_text": html_to_text(desc_html)})
                 except Exception:
                     pass
 

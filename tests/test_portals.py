@@ -7,6 +7,7 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
 from src.config import (
     AmazonPortalConfig,
@@ -16,6 +17,8 @@ from src.config import (
     WorkdayPortalConfig,
 )
 from src.sources.portals import (
+    _get_with_backoff,
+    _parse_retry_after,
     fetch_all_portals,
     fetch_amazon_portal,
     fetch_eightfold_portal,
@@ -311,3 +314,75 @@ def test_fetch_workday_portal_paginates_and_enriches_matching_jobs() -> None:
     assert jobs[0].posted_at == datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
     assert jobs[1].description_text == ""
     assert jobs[1].posted_at == datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
+
+
+def test_parse_retry_after_and_get_with_backoff() -> None:
+    assert _parse_retry_after(None) is None
+    assert _parse_retry_after("7.5") == 7.5
+    assert _parse_retry_after("not-a-date") is None
+
+    attempts = 0
+    slept: list[float] = []
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "4"})
+        if attempts == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        resp = _get_with_backoff(
+            client,
+            "https://apply.careers.microsoft.com/api/pcsx/search",
+            max_retries=3,
+            base_delay=2.0,
+            sleep_fn=slept.append,
+        )
+    assert resp.status_code == 200
+    assert attempts == 3
+    assert slept[0] == 4.0
+    assert slept[1] >= 4.0
+
+    # Exhausting retries raises HTTPStatusError
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(429))) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            _get_with_backoff(
+                client,
+                "https://apply.careers.microsoft.com/api/pcsx/search",
+                max_retries=1,
+                sleep_fn=lambda _s: None,
+            )
+
+
+def test_fetch_eightfold_paces_between_queries() -> None:
+    sleeps: list[float] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "3"})
+        return httpx.Response(200, json={"data": {"positions": []}})
+
+    cfg = EightfoldPortalConfig(
+        name="Microsoft",
+        base_url="https://apply.careers.microsoft.com",
+        domain="microsoft.com",
+        queries=["intern", "software"],
+        location="Egypt",
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        jobs = fetch_eightfold_portal(
+            client,
+            cfg,
+            sleep_fn=sleeps.append,
+            query_delay_range=(1.5, 3.0),
+        )
+    assert jobs == []
+    assert calls == 3
+    assert sleeps[0] == 3.0  # Retry-After from first 429
+    assert 1.5 <= sleeps[1] <= 3.0  # Pacing gap before second query
