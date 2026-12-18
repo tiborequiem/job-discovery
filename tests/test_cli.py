@@ -339,3 +339,68 @@ def test_cli_run_marks_triage_rejected_as_filtered_out(tmp_path: Path, monkeypat
     with Database(db_file) as db:
         summary = db.get_stats()
         assert summary["by_status"] == {"filtered_out": 1}
+
+
+def test_cli_run_sources_ats_skips_other_fetchers(tmp_path: Path, monkeypatch) -> None:
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        """
+target_roles: ["Backend Engineer"]
+filters:
+  include_title_keywords: ["backend"]
+  allow_empty_location: true
+ats_boards:
+  greenhouse: ["acme"]
+telegram:
+  enabled: true
+  channels: ["tech_jobs"]
+portals:
+  enabled: true
+searxng:
+  enabled: true
+  queries: ["backend"]
+""",
+        encoding="utf-8",
+    )
+    db_file = tmp_path / "jobs.db"
+    out_dir = tmp_path / "output"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    monkeypatch.setenv("OUTPUT_DIR", str(out_dir))
+
+    ats_mock = MagicMock(return_value=([_make_job("https://boards.greenhouse.io/acme/jobs/1", "Backend Engineer")], []))
+    tg_mock = MagicMock(side_effect=AssertionError("telegram should be skipped"))
+    portal_mock = MagicMock(side_effect=AssertionError("portals should be skipped"))
+    sx_mock = MagicMock(side_effect=AssertionError("searxng should be skipped"))
+
+    monkeypatch.setattr("src.cli.fetch_all_ats", ats_mock)
+    monkeypatch.setattr("src.cli.fetch_all_telegram", tg_mock)
+    monkeypatch.setattr("src.cli.fetch_all_portals", portal_mock)
+    monkeypatch.setattr("src.cli.fetch_all_searxng", sx_mock)
+
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run", "--sources", "ats"])
+    assert result.exit_code == 0, result.output
+    assert "Discovered: 1" in result.stdout
+    ats_mock.assert_called_once()
+    tg_mock.assert_not_called()
+    portal_mock.assert_not_called()
+    sx_mock.assert_not_called()
+
+
+def test_cli_run_exits_gracefully_when_pipeline_lock_held(tmp_path: Path, monkeypatch) -> None:
+    from src.apply.lock import pipeline_lock
+
+    cfg = _write_test_config(tmp_path)
+    db_file = tmp_path / "jobs.db"
+    lock_file = tmp_path / ".pipeline.lock"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+
+    ats_mock = MagicMock(side_effect=AssertionError("should not fetch when lock is held"))
+    monkeypatch.setattr("src.cli.fetch_all_ats", ats_mock)
+
+    with pipeline_lock(lock_file) as acquired:
+        assert acquired is True
+        # Re-open same lock from another file descriptor inside CLI run -> non-blocking fails cleanly
+        res = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+        assert res.exit_code == 0
+        assert "pipeline lock" in res.output.lower()
+        ats_mock.assert_not_called()
