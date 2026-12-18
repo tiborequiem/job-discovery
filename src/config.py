@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +34,10 @@ class EnvSettings(BaseSettings):
     output_dir: Path = Path("output")
     max_llm_calls_per_run: int = Field(default=50, ge=1)
     request_timeout_seconds: float = Field(default=20.0, gt=0)
+    apply_headless: bool = False
+    apply_browser_channel: str = "chrome"
+    notify_telegram_bot_token: str = ""
+    notify_telegram_chat_id: str = ""
 
 
 class FilterConfig(BaseModel):
@@ -133,6 +137,44 @@ class PortalsConfig(BaseModel):
     workday: list[WorkdayPortalConfig] = Field(default_factory=list)
 
 
+class NotificationsConfig(BaseModel):
+    """Alerting configuration for `needs_human` and `submitted` apply events."""
+
+    desktop_enabled: bool = False
+    telegram_enabled: bool = False
+    ui_base_url: str = "http://127.0.0.1:8765"
+    notify_on: list[str] = Field(default_factory=lambda: ["needs_human", "submitted"])
+
+
+class ApplyConfig(BaseModel):
+    """Auto-apply pipeline configuration and safety guardrails (Phase 6A+)."""
+
+    enabled: bool = False
+    min_fit_score: int = Field(default=8, ge=1, le=10)
+    require_no_red_flags: bool = True
+    allowed_ats: list[str] = Field(
+        default_factory=lambda: ["greenhouse", "lever", "ashby", "workable"]
+    )
+    company_cooldown_days: int = Field(default=14, ge=0)
+    max_applies_per_day: int = Field(default=5, ge=1)
+    min_dwell_seconds: float = Field(default=15.0, ge=0.0)
+    inter_apply_delay_range: tuple[float, float] = (15.0, 40.0)
+    profile_path: Path = Path("candidate/profile.yaml")
+    answers_path: Path = Path("candidate/answers_bank.yaml")
+    tailor_resume: bool = False
+    master_resume_path: Path = Path("candidate/master_resume.yaml")
+    browser_profile_dir: Path = Path("data/browser_profile")
+    artifacts_dir: Path = Path("data/apply_artifacts")
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+
+    @model_validator(mode="after")
+    def _validate_delay_range(self) -> ApplyConfig:
+        low, high = self.inter_apply_delay_range
+        if low < 0 or high < low:
+            raise ValueError("inter_apply_delay_range must satisfy 0 <= min <= max")
+        return self
+
+
 class AppConfig(BaseModel):
     """Top-level configuration loaded from `config.yaml`."""
 
@@ -144,6 +186,7 @@ class AppConfig(BaseModel):
     searxng: SearxngConfig = Field(default_factory=SearxngConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     portals: PortalsConfig = Field(default_factory=PortalsConfig)
+    apply: ApplyConfig = Field(default_factory=ApplyConfig)
 
 
 def load_yaml_config(config_path: Path = Path("config.yaml")) -> AppConfig:

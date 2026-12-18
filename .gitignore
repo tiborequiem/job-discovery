@@ -10,3 +10,8 @@ output/
 config.yaml
 data/
 .impeccable/
+candidate/profile.yaml
+candidate/answers_bank.yaml
+candidate/master_resume.yaml
+candidate/resumes/
+data/apply_artifacts/
