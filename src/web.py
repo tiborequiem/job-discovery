@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import subprocess
 import sys
 import threading
@@ -17,13 +18,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from src.apply.base import detect_ats_type
+from src.apply.profile import append_answer_rule
 from src.config import load_settings
-from src.db import Database
+from src.db import VALID_APPLICATION_STAGES, Database
 
 logger = logging.getLogger(__name__)
 
 STATIC_HTML_PATH = Path(__file__).resolve().parent / "static" / "index.html"
 VALID_USER_STATUSES = frozenset({"inbox", "saved", "applied", "hidden"})
+VALID_ANSWER_TYPES = frozenset({"text", "boolean", "select"})
+SCREENSHOT_KINDS = {
+    "pre": "pre_submit.png",
+    "post": "post_submit.png",
+    "error": "error_state.png",
+}
+_APP_SCREENSHOT_RE = re.compile(r"^/api/applications/(\d+)/screenshot$")
+_APP_RESOLVE_RE = re.compile(r"^/api/applications/(\d+)/resolve$")
+_APP_SKIP_RE = re.compile(r"^/api/applications/(\d+)/skip$")
 MAX_BODY_BYTES = 64 * 1024
 
 
@@ -108,6 +120,117 @@ class PipelineRunner:
             }
 
 
+class ApplyRunner:
+    """Thread-safe single-flight runner for `python -m src.cli apply`."""
+
+    def __init__(self, project_root: Path | None = None) -> None:
+        self._lock = threading.Lock()
+        self._project_root = project_root or Path(__file__).resolve().parent.parent
+        self._running = False
+        self._live = False
+        self._url: str | None = None
+        self._limit: int | None = None
+        self._started_at: str | None = None
+        self._finished_at: str | None = None
+        self._exit_code: int | None = None
+        self._logs: deque[str] = deque(maxlen=500)
+
+    def start(
+        self,
+        config_path: Path,
+        *,
+        live: bool = False,
+        url: str | None = None,
+        limit: int | None = None,
+    ) -> bool:
+        """Start a background CLI apply run if idle. Returns False when already running."""
+        with self._lock:
+            if self._running:
+                return False
+            self._running = True
+            self._live = live
+            self._url = url
+            self._limit = limit
+            self._started_at = datetime.now(UTC).isoformat()
+            self._finished_at = None
+            self._exit_code = None
+            self._logs.clear()
+            mode = "live" if live else "dry-run"
+            self._logs.append(f"[{self._started_at}] Starting apply runner ({mode})...")
+
+        thread = threading.Thread(
+            target=self._execute,
+            args=(config_path, live, url, limit),
+            daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _execute(
+        self,
+        config_path: Path,
+        live: bool,
+        url: str | None,
+        limit: int | None,
+    ) -> None:
+        cmd = [
+            sys.executable,
+            "-u",
+            "-m",
+            "src.cli",
+            "apply",
+            "--config",
+            str(config_path),
+            "--live" if live else "--dry-run",
+        ]
+        if url:
+            cmd.extend(["--url", url])
+        if limit is not None:
+            cmd.extend(["--limit", str(limit)])
+
+        exit_code = 1
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(self._project_root),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                if line:
+                    with self._lock:
+                        self._logs.append(line)
+            exit_code = proc.wait()
+        except Exception as exc:
+            with self._lock:
+                self._logs.append(f"ERROR: Failed to launch CLI apply run: {exc}")
+        finally:
+            finished_at = datetime.now(UTC).isoformat()
+            with self._lock:
+                self._running = False
+                self._finished_at = finished_at
+                self._exit_code = exit_code
+                self._logs.append(f"[{finished_at}] Finished with exit code {exit_code}.")
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a thread-safe copy of the current apply run state and logs."""
+        with self._lock:
+            return {
+                "running": self._running,
+                "live": self._live,
+                "url": self._url,
+                "limit": self._limit,
+                "started_at": self._started_at,
+                "finished_at": self._finished_at,
+                "exit_code": self._exit_code,
+                "logs": list(self._logs),
+            }
+
+
 class _ReusableHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
@@ -118,10 +241,12 @@ def create_app_server(
     port: int = 8765,
     config_path: Path = Path("config.yaml"),
     runner: PipelineRunner | None = None,
+    apply_runner: ApplyRunner | None = None,
     html_path: Path = STATIC_HTML_PATH,
 ) -> ThreadingHTTPServer:
     """Create a configured `ThreadingHTTPServer` for the local job viewer."""
     active_runner = runner or PipelineRunner()
+    active_apply_runner = apply_runner or ApplyRunner()
     resolved_config = config_path
 
     class ViewerHandler(BaseHTTPRequestHandler):
@@ -132,6 +257,15 @@ def create_app_server(
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_png(self, path: Path) -> None:
+            body = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -200,6 +334,77 @@ def create_app_server(
                 self._send_json(HTTPStatus.OK, active_runner.snapshot())
                 return
 
+            if parsed.path == "/api/apply/status":
+                self._send_json(HTTPStatus.OK, active_apply_runner.snapshot())
+                return
+
+            if parsed.path == "/api/applications":
+                params = parse_qs(parsed.query, keep_blank_values=True)
+                status_filter = params.get("status", [""])[0] or None
+                env, app_cfg = load_settings(config_path=resolved_config)
+                artifacts_dir = app_cfg.apply.artifacts_dir
+                with Database(env.db_path) as db:
+                    data = db.list_applications(status=status_filter)
+                    used_today = db.count_submitted_today()
+
+                for item in data["applications"]:
+                    app_dir = artifacts_dir / str(item["id"])
+                    item["screenshots"] = [
+                        kind
+                        for kind, filename in SCREENSHOT_KINDS.items()
+                        if (app_dir / filename).is_file()
+                    ]
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        **data,
+                        "daily_cap": {
+                            "used": used_today,
+                            "limit": app_cfg.apply.max_applies_per_day,
+                        },
+                    },
+                )
+                return
+
+            screenshot_match = _APP_SCREENSHOT_RE.match(parsed.path)
+            if screenshot_match:
+                app_id = int(screenshot_match.group(1))
+                params = parse_qs(parsed.query, keep_blank_values=True)
+                kind = (params.get("kind", [""])[0] or "").strip().lower()
+                if kind and kind not in SCREENSHOT_KINDS:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid screenshot kind"})
+                    return
+
+                env, app_cfg = load_settings(config_path=resolved_config)
+                with Database(env.db_path) as db:
+                    app_row = db.get_application(app_id)
+                if app_row is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Application not found"})
+                    return
+
+                artifacts_root = app_cfg.apply.artifacts_dir.resolve()
+                if kind:
+                    candidate_path = (artifacts_root / str(app_id) / SCREENSHOT_KINDS[kind]).resolve()
+                else:
+                    raw_shot = app_row.get("screenshot_path")
+                    if not raw_shot:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Screenshot not recorded"})
+                        return
+                    candidate_path = Path(raw_shot).resolve()
+
+                if not candidate_path.is_relative_to(artifacts_root):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Screenshot path outside artifacts directory"},
+                    )
+                    return
+                if not candidate_path.is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Screenshot file not found"})
+                    return
+                self._send_png(candidate_path)
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -213,16 +418,32 @@ def create_app_server(
             if parsed.path == "/api/jobs/status":
                 canonical_url = str(body.get("canonical_url") or "").strip()
                 user_status = str(body.get("user_status") or "").strip()
-                if not canonical_url or user_status not in VALID_USER_STATUSES:
+                raw_stage = body.get("application_stage")
+                application_stage = str(raw_stage).strip() if raw_stage is not None else None
+                raw_notes = body.get("notes")
+                notes = str(raw_notes) if raw_notes is not None else None
+                if (
+                    not canonical_url
+                    or user_status not in VALID_USER_STATUSES
+                    or (
+                        application_stage is not None
+                        and application_stage not in VALID_APPLICATION_STAGES
+                    )
+                ):
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"error": "canonical_url and valid user_status are required"},
+                        {"error": "canonical_url, valid user_status, and valid application_stage are required"},
                     )
                     return
 
                 env, _ = load_settings(config_path=resolved_config)
                 with Database(env.db_path) as db:
-                    updated = db.set_user_status(canonical_url, user_status)  # type: ignore[arg-type]
+                    updated = db.set_user_status(
+                        canonical_url,
+                        user_status,  # type: ignore[arg-type]
+                        application_stage=application_stage,
+                        notes=notes,
+                    )
                 if not updated:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job URL not found"})
                     return
@@ -230,6 +451,40 @@ def create_app_server(
                     HTTPStatus.OK,
                     {"ok": True, "canonical_url": canonical_url, "user_status": user_status},
                 )
+                return
+
+            if parsed.path == "/api/jobs/meta":
+                canonical_url = str(body.get("canonical_url") or "").strip()
+                has_stage = "application_stage" in body and body.get("application_stage") is not None
+                has_notes = "notes" in body and body.get("notes") is not None
+                application_stage = str(body["application_stage"]).strip() if has_stage else None
+                notes = str(body["notes"]) if has_notes else None
+
+                if (
+                    not canonical_url
+                    or (not has_stage and not has_notes)
+                    or (
+                        application_stage is not None
+                        and application_stage not in VALID_APPLICATION_STAGES
+                    )
+                ):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "canonical_url and valid application_stage or notes are required"},
+                    )
+                    return
+
+                env, _ = load_settings(config_path=resolved_config)
+                with Database(env.db_path) as db:
+                    meta = db.set_job_meta(
+                        canonical_url,
+                        application_stage=application_stage,
+                        notes=notes,
+                    )
+                if meta is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job URL not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, **meta})
                 return
 
             if parsed.path == "/api/run":
@@ -242,6 +497,178 @@ def create_app_server(
                     )
                     return
                 self._send_json(HTTPStatus.ACCEPTED, {"started": True, "dry_run": dry_run})
+                return
+
+            if parsed.path == "/api/applications/enqueue":
+                env, app_cfg = load_settings(config_path=resolved_config)
+                apply_cfg = app_cfg.apply
+                allowed_ats = {item.strip().lower() for item in apply_cfg.allowed_ats}
+
+                if bool(body.get("auto", False)):
+                    enqueued = 0
+                    skipped = 0
+                    with Database(env.db_path) as db:
+                        candidates = db.get_apply_candidates(
+                            min_fit_score=apply_cfg.min_fit_score,
+                            require_no_red_flags=apply_cfg.require_no_red_flags,
+                        )
+                        for job in candidates:
+                            ats_type = detect_ats_type(job["canonical_url"], source=job.get("source", ""))
+                            if ats_type is None or ats_type not in allowed_ats:
+                                skipped += 1
+                                continue
+                            added, _ = db.enqueue_application(
+                                canonical_url=job["canonical_url"],
+                                company=job["company"],
+                                apply_url=job["canonical_url"],
+                                ats_type=ats_type,
+                                company_cooldown_days=apply_cfg.company_cooldown_days,
+                            )
+                            if added:
+                                enqueued += 1
+                            else:
+                                skipped += 1
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "enqueued": enqueued, "skipped": skipped},
+                    )
+                    return
+
+                canonical_url = str(body.get("canonical_url") or "").strip()
+                if not canonical_url:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "canonical_url or auto=true is required"},
+                    )
+                    return
+
+                with Database(env.db_path) as db:
+                    job = db.get_seen_job(canonical_url)
+                    if job is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job URL not found"})
+                        return
+                    ats_type = detect_ats_type(job["canonical_url"], source=job.get("source", ""))
+                    if ats_type is None or ats_type not in allowed_ats:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "Unsupported or blocked ATS URL for auto-apply"},
+                        )
+                        return
+                    added, reason = db.enqueue_application(
+                        canonical_url=job["canonical_url"],
+                        company=job["company"],
+                        apply_url=job["canonical_url"],
+                        ats_type=ats_type,
+                        company_cooldown_days=apply_cfg.company_cooldown_days,
+                    )
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "enqueued": added,
+                        "reason": reason,
+                        "ats_type": ats_type,
+                    },
+                )
+                return
+
+            resolve_match = _APP_RESOLVE_RE.match(parsed.path)
+            if resolve_match:
+                app_id = int(resolve_match.group(1))
+                env, app_cfg = load_settings(config_path=resolved_config)
+                with Database(env.db_path) as db:
+                    if db.get_application(app_id) is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Application not found"})
+                        return
+                    if bool(body.get("manual_applied", False)):
+                        db.mark_application_submitted_manual(app_id)
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {"ok": True, "application": db.get_application(app_id)},
+                        )
+                        return
+
+                answer = str(body.get("answer") or "").strip()
+                save_to_bank = bool(body.get("save_to_bank", False))
+                pattern = str(body.get("pattern") or "").strip()
+                answer_type = str(body.get("answer_type") or "text").strip().lower()
+                requeue = bool(body.get("requeue", True))
+
+                if answer_type not in VALID_ANSWER_TYPES:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid answer_type"})
+                    return
+
+                saved_rule = None
+                if save_to_bank and answer and pattern:
+                    rule = append_answer_rule(
+                        app_cfg.apply.answers_path,
+                        pattern=pattern,
+                        answer=answer,
+                        answer_type=answer_type,  # type: ignore[arg-type]
+                    )
+                    saved_rule = rule.model_dump(mode="json")
+
+                with Database(env.db_path) as db:
+                    if requeue:
+                        db.requeue_application(app_id)
+                    updated_app = db.get_application(app_id)
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "saved_rule": saved_rule, "application": updated_app},
+                )
+                return
+
+            skip_match = _APP_SKIP_RE.match(parsed.path)
+            if skip_match:
+                app_id = int(skip_match.group(1))
+                reason = body.get("reason")
+                clean_reason = str(reason).strip() if reason is not None else "Skipped from UI"
+                env, _ = load_settings(config_path=resolved_config)
+                with Database(env.db_path) as db:
+                    ok = db.skip_application(app_id, reason=clean_reason)
+                if not ok:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Application not found"})
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "id": app_id, "status": "skipped"},
+                )
+                return
+
+            if parsed.path == "/api/apply/run":
+                live = bool(body.get("live", False))
+                raw_url = body.get("url")
+                url = str(raw_url).strip() if raw_url else None
+                raw_limit = body.get("limit")
+                limit: int | None = None
+                if raw_limit is not None:
+                    try:
+                        limit = int(raw_limit)
+                    except (TypeError, ValueError):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid limit"})
+                        return
+                    if limit < 1:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit must be >= 1"})
+                        return
+
+                started = active_apply_runner.start(
+                    resolved_config,
+                    live=live,
+                    url=url,
+                    limit=limit,
+                )
+                if not started:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {"error": "An apply run is already in progress"},
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.ACCEPTED,
+                    {"started": True, "live": live, "url": url, "limit": limit},
+                )
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
