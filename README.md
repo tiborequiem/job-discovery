@@ -64,7 +64,66 @@ RANKER_MODEL=gpt-4o
 
 Adjust `limits.triage_min_score` (default `5`, range `1–10`) in `config.yaml` to control the triage cutoff.
 
-## Once-a-Day Scheduling
+## Auto-Apply & Human-in-the-Loop Setup
+
+1. **Populate your Candidate Truth Vault (ignored by git):**
+
+   ```bash
+   cp candidate/profile.example.yaml candidate/profile.yaml
+   cp candidate/answers_bank.example.yaml candidate/answers_bank.yaml
+   # Optional: for zero-hallucination bullet/skill tailoring
+   cp candidate/master_resume.example.yaml candidate/master_resume.yaml
+   ```
+
+   Place your PDF resume at the `resume_path` configured in `candidate/profile.yaml`.
+
+2. **Install a Browser for Patchright:**
+
+   - **Ubuntu/Debian:** `uv run patchright install chrome` (uses `APPLY_BROWSER_CHANNEL=chrome`).
+   - **Arch/CachyOS (no Chrome installer support):** either install bundled Chromium with no sudo:
+     ```bash
+     uv run patchright install chromium
+     ```
+     and set `APPLY_BROWSER_CHANNEL=` in `.env`, **or** install real Chrome from AUR (`paru -S google-chrome` / `yay -S google-chrome`) and keep `APPLY_BROWSER_CHANNEL=chrome`.
+
+   Set `APPLY_HEADLESS=false` in `.env` (headed mode gives a cleaner browser fingerprint).
+
+3. **Test safely with `--dry-run` before `--live`:**
+
+   ```bash
+   # Queue eligible jobs from SQLite
+   uv run python -m src.cli apply-queue
+
+   # Pre-fill forms and capture pre_submit.png + answers.json without submitting
+   uv run python -m src.cli apply --limit 3 --dry-run
+
+   # Review screenshots in the Web UI (Apply Queue tab), then submit live when ready
+   uv run python -m src.cli apply --limit 1 --live
+   ```
+
+4. **Configure Notifications (Optional):**
+
+   - In `.env`, set `NOTIFY_TELEGRAM_BOT_TOKEN` and `NOTIFY_TELEGRAM_CHAT_ID`.
+   - In `config.yaml` under `apply.notifications`, set `telegram_enabled: true` and/or `desktop_enabled: true` (`notify-send`).
+
+## Split `systemd` User Timers (Recommended)
+
+Ready-to-use templates live in `deploy/systemd/`:
+
+- `job-discovery-fast.timer` (`OnCalendar=*:0/20`, `RandomizedDelaySec=120`): runs `ats,portals,telegram` + `--auto-queue --auto-apply --live` (guarded by `data/.pipeline.lock`).
+- `job-discovery-daily.timer` (`OnCalendar=*-*-* 08:00:00`): runs the `searxng` pass once daily.
+
+Adjust `WorkingDirectory` and the `uv` path in the `.service` files, then install and enable:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/job-discovery-* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now job-discovery-fast.timer job-discovery-daily.timer
+systemctl --user list-timers 'job-discovery-*'
+```
+
+## Once-a-Day Scheduling (Cron Alternative)
 
 ### Option A: `cron`
 
