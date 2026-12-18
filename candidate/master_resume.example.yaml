@@ -1,0 +1,65 @@
+header:
+  name: "Ada Lovelace"
+  email: "ada@example.com"
+  phone: "+20 100 000 0000"
+  location: "Cairo, Egypt"
+  links:
+    - "https://github.com/ada-lovelace"
+    - "https://www.linkedin.com/in/ada-lovelace"
+
+education:
+  - institution: "Cairo University"
+    degree: "B.Sc. in Computer Science"
+    location: "Giza, Egypt"
+    graduation: "Expected Jun 2026"
+    gpa: "3.85 / 4.00"
+
+skills:
+  Languages:
+    - "Python"
+    - "TypeScript"
+    - "SQL"
+    - "Go"
+  Backend & Data:
+    - "FastAPI"
+    - "PostgreSQL"
+    - "SQLite"
+    - "Docker"
+    - "Redis"
+  ML & Systems:
+    - "PyTorch"
+    - "Linux"
+    - "Git"
+
+experience:
+  - id: "exp_parlex"
+    role: "Software Engineering Intern"
+    company: "Parlex Labs"
+    location: "Cairo, Egypt"
+    dates: "Jun 2025 – Sep 2025"
+    bullets:
+      - id: "exp_parlex_1"
+        text: "Built Python and PostgreSQL ingestion workers processing 50k+ daily records with deterministic deduplication."
+      - id: "exp_parlex_2"
+        text: "Reduced p95 API latency by 38% by adding composite indexes and batching downstream HTTP calls."
+      - id: "exp_parlex_3"
+        text: "Added pytest integration suites and GitHub Actions CI checks covering schema migrations and retry logic."
+
+projects:
+  - id: "proj_discovery"
+    name: "Job Discovery Pipeline"
+    tech: "Python, SQLite, Pydantic, Patchright"
+    link: "https://github.com/ada-lovelace/job-discovery"
+    bullets:
+      - id: "proj_discovery_1"
+        text: "Designed a deterministic batch pipeline normalizing ATS feeds into SQLite with secondary hash deduplication."
+      - id: "proj_discovery_2"
+        text: "Implemented strict Pydantic v2 structured extraction and a zero-dependency local web triage workspace."
+
+  - id: "proj_kv"
+    name: "Raft Key-Value Store"
+    tech: "Go, gRPC, Docker"
+    link: "https://github.com/ada-lovelace/raft-kv"
+    bullets:
+      - id: "proj_kv_1"
+        text: "Implemented leader election, log replication, and crash recovery tests across a 3-node local cluster."

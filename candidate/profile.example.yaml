@@ -1,0 +1,18 @@
+first_name: "Ada"
+last_name: "Lovelace"
+email: "ada@example.com"
+phone: "+20 100 000 0000"
+location: "Cairo, Egypt"
+linkedin_url: "https://www.linkedin.com/in/ada-lovelace"
+github_url: "https://github.com/ada-lovelace"
+portfolio_url: "https://ada.dev"
+university: "Cairo University"
+degree: "B.Sc. Computer Science"
+graduation_year: 2026
+gpa: "3.85/4.0"
+work_authorization:
+  Egypt: "Authorized to work without sponsorship"
+  Remote: "Authorized for remote contractor / full-time roles"
+  EU: "Requires visa sponsorship"
+  US: "Requires visa sponsorship"
+resume_path: "candidate/resumes/resume.pdf"

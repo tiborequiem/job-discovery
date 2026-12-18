@@ -1,0 +1,40 @@
+rules:
+  - id: "work_auth_us"
+    patterns:
+      - "authorized to work in the united states"
+      - "legally authorized to work in the us"
+      - "us work authorization"
+    answer: "No"
+    type: "boolean"
+
+  - id: "visa_sponsorship"
+    patterns:
+      - "require sponsorship"
+      - "visa sponsorship"
+      - "immigration sponsorship"
+    answer: "Yes"
+    type: "boolean"
+
+  - id: "graduation_year"
+    patterns:
+      - "graduation date"
+      - "expected graduation"
+      - "graduation year"
+    answer: "2026"
+    type: "text"
+
+  - id: "preferred_location"
+    patterns:
+      - "preferred location"
+      - "current location"
+      - "city and country"
+    answer: "Cairo, Egypt"
+    type: "text"
+
+  - id: "hear_about_us"
+    patterns:
+      - "how did you hear"
+      - "where did you hear"
+      - "source"
+    answer: "Company Careers Page"
+    type: "select"
