@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Job Discovery Fast Cadence every 20 minutes
+
+[Timer]
+OnCalendar=*:0/20
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
