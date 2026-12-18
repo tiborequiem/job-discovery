@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from pydantic import ValidationError
@@ -27,6 +28,22 @@ TRACKING_QUERY_PARAMS = frozenset({
     "gclid",
 })
 
+VALID_APPLICATION_STAGES = frozenset(
+    {"applied", "assessment", "interview", "offer", "rejected"}
+)
+ApplicationStatus = Literal[
+    "queued",
+    "filling",
+    "dry_run_ready",
+    "needs_human",
+    "submitted",
+    "failed",
+    "skipped",
+]
+VALID_APPLICATION_STATUSES = frozenset(
+    {"queued", "filling", "dry_run_ready", "needs_human", "submitted", "failed", "skipped"}
+)
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS seen_jobs (
     canonical_url TEXT PRIMARY KEY,
@@ -44,7 +61,10 @@ CREATE TABLE IF NOT EXISTS seen_jobs (
     updated_at TEXT NOT NULL,
     raw_description TEXT,
     extracted_json TEXT,
-    user_status TEXT NOT NULL DEFAULT 'inbox'
+    user_status TEXT NOT NULL DEFAULT 'inbox',
+    applied_at TEXT,
+    application_stage TEXT NOT NULL DEFAULT 'applied',
+    notes TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_seen_jobs_dedup_hash ON seen_jobs(dedup_hash);
@@ -63,6 +83,25 @@ CREATE TABLE IF NOT EXISTS runs (
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS applications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    canonical_url TEXT NOT NULL UNIQUE,
+    company_norm TEXT NOT NULL,
+    apply_url TEXT NOT NULL,
+    ats_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    resume_path TEXT,
+    answers_json TEXT,
+    pending_question TEXT,
+    screenshot_path TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(status);
+CREATE INDEX IF NOT EXISTS idx_applications_company ON applications(company_norm);
 """
 
 
@@ -128,6 +167,8 @@ class Database:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA busy_timeout=5000")
 
     def __enter__(self) -> Database:
         self.init_schema()
@@ -150,6 +191,16 @@ class Database:
         if "user_status" not in cols:
             self.conn.execute(
                 "ALTER TABLE seen_jobs ADD COLUMN user_status TEXT NOT NULL DEFAULT 'inbox'"
+            )
+        if "applied_at" not in cols:
+            self.conn.execute("ALTER TABLE seen_jobs ADD COLUMN applied_at TEXT")
+        if "application_stage" not in cols:
+            self.conn.execute(
+                "ALTER TABLE seen_jobs ADD COLUMN application_stage TEXT NOT NULL DEFAULT 'applied'"
+            )
+        if "notes" not in cols:
+            self.conn.execute(
+                "ALTER TABLE seen_jobs ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
             )
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_seen_jobs_user_status ON seen_jobs(user_status)"
@@ -484,16 +535,268 @@ class Database:
             "completion_tokens": int(run_row["completion_tokens"]) if run_row else 0,
         }
 
-    def set_user_status(self, canonical_url: str, user_status: UserJobStatus) -> bool:
+    def set_user_status(
+        self,
+        canonical_url: str,
+        user_status: UserJobStatus,
+        *,
+        application_stage: str | None = None,
+        notes: str | None = None,
+    ) -> bool:
         """Update user triage status (`inbox`, `saved`, `applied`, `hidden`) for a job."""
+        if application_stage is not None and application_stage not in VALID_APPLICATION_STAGES:
+            raise ValueError(f"Invalid application_stage: {application_stage}")
         norm_url = normalize_url(canonical_url)
         now_iso = _utc_now().isoformat()
+        assignments = ["user_status = ?", "updated_at = ?"]
+        params: list[Any] = [user_status, now_iso]
+        if user_status == "applied":
+            assignments.append("applied_at = COALESCE(applied_at, ?)")
+            params.append(now_iso)
+        if application_stage is not None:
+            assignments.append("application_stage = ?")
+            params.append(application_stage)
+        if notes is not None:
+            assignments.append("notes = ?")
+            params.append(notes)
+        params.append(norm_url)
         cursor = self.conn.execute(
-            "UPDATE seen_jobs SET user_status = ?, updated_at = ? WHERE canonical_url = ?",
-            (user_status, now_iso, norm_url),
+            f"UPDATE seen_jobs SET {', '.join(assignments)} WHERE canonical_url = ?",
+            tuple(params),
         )
         self.conn.commit()
         return cursor.rowcount > 0
+
+    def get_seen_job(self, canonical_url: str) -> dict[str, Any] | None:
+        """Return a single seen_jobs record by normalized canonical_url, or None."""
+        norm_url = normalize_url(canonical_url)
+        row = self.conn.execute(
+            """
+            SELECT canonical_url, source, company, title, location, status, user_status
+            FROM seen_jobs
+            WHERE canonical_url = ?
+            LIMIT 1
+            """,
+            (norm_url,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_extracted_posting(self, canonical_url: str) -> JobPosting | None:
+        """Return validated `JobPosting` for `canonical_url`, or None if missing/invalid."""
+        norm_url = normalize_url(canonical_url)
+        row = self.conn.execute(
+            "SELECT extracted_json FROM seen_jobs WHERE canonical_url = ? LIMIT 1",
+            (norm_url,),
+        ).fetchone()
+        if row is None or not row["extracted_json"]:
+            return None
+        try:
+            return JobPosting.model_validate_json(row["extracted_json"])
+        except ValidationError:
+            return None
+
+    def _row_to_application_dict(self, row: sqlite3.Row) -> dict[str, Any]:
+        company = row["seen_company"] or row["company_norm"]
+        title = row["seen_title"] or row["apply_url"]
+        location = row["seen_location"] or ""
+        fit_score: int | None = None
+        if row["extracted_json"]:
+            try:
+                posting = JobPosting.model_validate_json(row["extracted_json"])
+                company = posting.company or company
+                title = posting.title or title
+                location = posting.location or location
+                fit_score = posting.fit_score
+            except ValidationError:
+                pass
+
+        answers: dict[str, Any] = {}
+        if row["answers_json"]:
+            try:
+                parsed = json.loads(row["answers_json"])
+                if isinstance(parsed, dict):
+                    answers = parsed
+            except json.JSONDecodeError:
+                answers = {}
+
+        return {
+            "id": int(row["id"]),
+            "canonical_url": row["canonical_url"],
+            "company": company,
+            "title": title,
+            "location": location,
+            "fit_score": fit_score,
+            "apply_url": row["apply_url"],
+            "ats_type": row["ats_type"],
+            "status": row["status"],
+            "pending_question": row["pending_question"],
+            "screenshot_path": row["screenshot_path"],
+            "answers": answers,
+            "error": row["error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_applications(self, status: str | None = None) -> dict[str, Any]:
+        """Return joined `applications` + `seen_jobs` rows and status counts."""
+        rows = self.conn.execute(
+            """
+            SELECT a.id, a.canonical_url, a.company_norm, a.apply_url, a.ats_type,
+                   a.status, a.answers_json, a.pending_question, a.screenshot_path,
+                   a.error, a.created_at, a.updated_at,
+                   s.company AS seen_company, s.title AS seen_title,
+                   s.location AS seen_location, s.extracted_json
+            FROM applications a
+            LEFT JOIN seen_jobs s ON a.canonical_url = s.canonical_url
+            ORDER BY a.updated_at DESC, a.id DESC
+            """
+        ).fetchall()
+
+        counts = {
+            "all": 0,
+            "queued": 0,
+            "dry_run_ready": 0,
+            "needs_human": 0,
+            "submitted": 0,
+            "failed": 0,
+            "skipped": 0,
+        }
+        items: list[dict[str, Any]] = []
+        status_filter = (status or "").strip().lower()
+
+        for row in rows:
+            st = row["status"]
+            counts["all"] += 1
+            if st in counts:
+                counts[st] += 1
+            if status_filter and status_filter != "all" and st != status_filter:
+                continue
+            items.append(self._row_to_application_dict(row))
+
+        return {"applications": items, "counts": counts}
+
+    def get_application(self, app_id: int) -> dict[str, Any] | None:
+        """Return a single joined application record by integer `app_id`, or None."""
+        row = self.conn.execute(
+            """
+            SELECT a.id, a.canonical_url, a.company_norm, a.apply_url, a.ats_type,
+                   a.status, a.answers_json, a.pending_question, a.screenshot_path,
+                   a.error, a.created_at, a.updated_at,
+                   s.company AS seen_company, s.title AS seen_title,
+                   s.location AS seen_location, s.extracted_json
+            FROM applications a
+            LEFT JOIN seen_jobs s ON a.canonical_url = s.canonical_url
+            WHERE a.id = ?
+            LIMIT 1
+            """,
+            (app_id,),
+        ).fetchone()
+        return self._row_to_application_dict(row) if row is not None else None
+
+    def requeue_application(self, app_id: int) -> bool:
+        """Reset an application to `queued` and clear `pending_question` and `error`."""
+        now_iso = _utc_now().isoformat()
+        cursor = self.conn.execute(
+            """
+            UPDATE applications
+            SET status = 'queued',
+                pending_question = NULL,
+                error = NULL,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, app_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def skip_application(self, app_id: int, reason: str | None = None) -> bool:
+        """Mark an application `skipped` with an optional reason."""
+        now_iso = _utc_now().isoformat()
+        cursor = self.conn.execute(
+            """
+            UPDATE applications
+            SET status = 'skipped',
+                error = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (reason, now_iso, app_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def mark_application_submitted_manual(self, app_id: int) -> bool:
+        """Mark an application manually submitted and sync `seen_jobs.user_status = 'applied'`."""
+        row = self.conn.execute(
+            "SELECT canonical_url FROM applications WHERE id = ? LIMIT 1",
+            (app_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        now_iso = _utc_now().isoformat()
+        self.conn.execute(
+            """
+            UPDATE applications
+            SET status = 'submitted',
+                pending_question = NULL,
+                error = NULL,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, app_id),
+        )
+        self.conn.commit()
+        self.set_user_status(row["canonical_url"], "applied")
+        return True
+
+    def set_job_meta(
+        self,
+        canonical_url: str,
+        *,
+        application_stage: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update application stage and/or notes for a tracked job."""
+        if application_stage is None and notes is None:
+            raise ValueError("At least one of application_stage or notes must be provided")
+        if application_stage is not None and application_stage not in VALID_APPLICATION_STAGES:
+            raise ValueError(f"Invalid application_stage: {application_stage}")
+
+        norm_url = normalize_url(canonical_url)
+        now_iso = _utc_now().isoformat()
+        assignments = ["updated_at = ?"]
+        params: list[Any] = [now_iso]
+        if application_stage is not None:
+            assignments.append("application_stage = ?")
+            params.append(application_stage)
+        if notes is not None:
+            assignments.append("notes = ?")
+            params.append(notes)
+        params.append(norm_url)
+
+        cursor = self.conn.execute(
+            f"UPDATE seen_jobs SET {', '.join(assignments)} WHERE canonical_url = ?",
+            tuple(params),
+        )
+        self.conn.commit()
+        if cursor.rowcount == 0:
+            return None
+
+        row = self.conn.execute(
+            "SELECT canonical_url, user_status, applied_at, application_stage, notes "
+            "FROM seen_jobs WHERE canonical_url = ?",
+            (norm_url,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "canonical_url": row["canonical_url"],
+            "user_status": row["user_status"] or "inbox",
+            "applied_at": row["applied_at"],
+            "application_stage": row["application_stage"] or "applied",
+            "notes": row["notes"] or "",
+        }
 
     def query_extracted_jobs(
         self,
@@ -509,7 +812,7 @@ class Database:
         rows = self.conn.execute(
             """
             SELECT canonical_url, source, first_seen_at, first_seen_date, posted_at, updated_at,
-                   user_status, extracted_json
+                   user_status, applied_at, application_stage, notes, raw_description, extracted_json
             FROM seen_jobs
             WHERE status = 'extracted' AND extracted_json IS NOT NULL
             """
@@ -570,6 +873,7 @@ class Database:
                         posting.summary,
                         " ".join(posting.skills),
                         " ".join(posting.match_reasons),
+                        row["notes"] or "",
                     ]
                 ).lower()
                 if q not in haystack:
@@ -583,7 +887,11 @@ class Database:
                     "posted_at": row["posted_at"],
                     "updated_at": row["updated_at"],
                     "user_status": u_status,
+                    "applied_at": row["applied_at"],
+                    "application_stage": row["application_stage"] or "applied",
+                    "notes": row["notes"] or "",
                     "is_current_run": is_current_run,
+                    "raw_description": row["raw_description"] or "",
                 }
             )
 
@@ -602,3 +910,177 @@ class Database:
                 "dates": sorted(dates_set, reverse=True),
             },
         }
+
+    def get_apply_candidates(
+        self,
+        *,
+        min_fit_score: int = 8,
+        require_no_red_flags: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return extracted inbox/saved jobs eligible for auto-apply queuing."""
+        rows = self.conn.execute(
+            """
+            SELECT canonical_url, source, company, title, location, user_status, extracted_json
+            FROM seen_jobs
+            WHERE status = 'extracted'
+              AND extracted_json IS NOT NULL
+              AND user_status IN ('inbox', 'saved')
+            ORDER BY first_seen_at DESC
+            """
+        ).fetchall()
+
+        candidates: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                posting = JobPosting.model_validate_json(row["extracted_json"])
+            except ValidationError:
+                continue
+            if posting.fit_score < min_fit_score:
+                continue
+            if require_no_red_flags and posting.red_flags:
+                continue
+            candidates.append(
+                {
+                    "canonical_url": row["canonical_url"],
+                    "source": row["source"],
+                    "company": posting.company or row["company"],
+                    "title": posting.title or row["title"],
+                    "location": posting.location or row["location"],
+                    "fit_score": posting.fit_score,
+                    "user_status": row["user_status"],
+                }
+            )
+        candidates.sort(key=lambda c: (-int(c["fit_score"]), c["company"].lower()))
+        return candidates
+
+    def enqueue_application(
+        self,
+        canonical_url: str,
+        company: str,
+        apply_url: str,
+        ats_type: str,
+        *,
+        company_cooldown_days: int = 14,
+    ) -> tuple[bool, str]:
+        """Enqueue a job for auto-apply if unseen in `applications` and outside company cooldown."""
+        norm_url = normalize_url(canonical_url)
+        company_norm = _collapse_ws(company)
+
+        existing = self.conn.execute(
+            "SELECT status FROM applications WHERE canonical_url = ? LIMIT 1",
+            (norm_url,),
+        ).fetchone()
+        if existing is not None:
+            return False, f"already_in_queue ({existing['status']})"
+
+        if company_cooldown_days > 0 and company_norm:
+            cutoff = _utc_now() - timedelta(days=company_cooldown_days)
+            recent_submitted = self.conn.execute(
+                """
+                SELECT updated_at
+                FROM applications
+                WHERE company_norm = ? AND status = 'submitted'
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (company_norm,),
+            ).fetchone()
+            if recent_submitted is not None:
+                submitted_dt = _parse_iso_dt(recent_submitted["updated_at"])
+                if submitted_dt is not None and submitted_dt >= cutoff:
+                    return False, f"company_cooldown ({company_cooldown_days}d)"
+
+        now_iso = _utc_now().isoformat()
+        self.conn.execute(
+            """
+            INSERT INTO applications (
+                canonical_url, company_norm, apply_url, ats_type, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'queued', ?, ?)
+            """,
+            (norm_url, company_norm, apply_url.strip(), ats_type.strip().lower(), now_iso, now_iso),
+        )
+        self.conn.commit()
+        return True, "queued"
+
+    def get_queued_applications(
+        self,
+        limit: int = 10,
+        *,
+        ats_type: str | None = None,
+        canonical_url: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return oldest queued applications first, optionally filtered by ATS or URL."""
+        clauses = ["status = 'queued'"]
+        params: list[Any] = []
+        if ats_type:
+            clauses.append("ats_type = ?")
+            params.append(ats_type.strip().lower())
+        if canonical_url:
+            clauses.append("canonical_url = ?")
+            params.append(normalize_url(canonical_url))
+        params.append(limit)
+
+        sql = (
+            "SELECT id, canonical_url, company_norm, apply_url, ats_type, status, "
+            "resume_path, answers_json, pending_question, screenshot_path, "
+            "error, created_at, updated_at "
+            f"FROM applications WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at ASC, id ASC LIMIT ?"
+        )
+        rows = self.conn.execute(sql, tuple(params)).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_submitted_today(self) -> int:
+        """Return number of applications marked `submitted` during the current UTC date."""
+        today_utc = _utc_now().date().isoformat()
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM applications
+            WHERE status = 'submitted' AND substr(updated_at, 1, 10) = ?
+            """,
+            (today_utc,),
+        ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def update_application(
+        self,
+        app_id: int,
+        *,
+        status: ApplicationStatus,
+        resume_path: str | None = None,
+        answers_json: str | None = None,
+        pending_question: str | None = None,
+        screenshot_path: str | None = None,
+        error: str | None = None,
+    ) -> bool:
+        """Update status and artifact/error metadata for an `applications` row."""
+        if status not in VALID_APPLICATION_STATUSES:
+            raise ValueError(f"Invalid application status: {status}")
+
+        now_iso = _utc_now().isoformat()
+        cursor = self.conn.execute(
+            """
+            UPDATE applications
+            SET status = ?,
+                resume_path = COALESCE(?, resume_path),
+                answers_json = COALESCE(?, answers_json),
+                pending_question = ?,
+                screenshot_path = COALESCE(?, screenshot_path),
+                error = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                status,
+                resume_path,
+                answers_json,
+                pending_question,
+                screenshot_path,
+                error,
+                now_iso,
+                app_id,
+            ),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0

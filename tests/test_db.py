@@ -154,7 +154,32 @@ def test_database_migrates_user_status_and_queries_jobs(tmp_path: Path) -> None:
 
         active = db.query_extracted_jobs(user_status="active")
         assert [j["title"] for j in active["jobs"]] == ["Backend Intern"]
+        assert active["jobs"][0]["raw_description"] == "Build APIs in Python."
+        assert active["jobs"][0]["applied_at"] is None
+        assert active["jobs"][0]["application_stage"] == "applied"
+        assert active["jobs"][0]["notes"] == ""
         assert active["counts"] == {"active": 1, "inbox": 1, "saved": 0, "applied": 0, "hidden": 1}
+        assert db.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+        assert db.conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+        assert db.set_user_status(job1.canonical_url, "applied") is True
+        meta = db.set_job_meta(
+            job1.canonical_url,
+            application_stage="interview",
+            notes="Phone screen scheduled for Monday",
+        )
+        assert meta is not None
+        assert meta["application_stage"] == "interview"
+        assert meta["notes"] == "Phone screen scheduled for Monday"
+        assert meta["applied_at"] is not None
+
+        applied = db.query_extracted_jobs(user_status="applied", search="Monday")
+        assert len(applied["jobs"]) == 1
+        assert applied["jobs"][0]["application_stage"] == "interview"
+        assert applied["jobs"][0]["notes"] == "Phone screen scheduled for Monday"
+        assert applied["jobs"][0]["applied_at"] == meta["applied_at"]
+
+        assert db.set_job_meta("https://unknown.example.com/1", notes="x") is None
 
         hidden = db.query_extracted_jobs(user_status="hidden", search="PyTorch")
         assert [j["title"] for j in hidden["jobs"]] == ["ML Intern"]
