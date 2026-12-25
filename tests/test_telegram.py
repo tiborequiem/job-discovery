@@ -7,7 +7,12 @@ from datetime import UTC, datetime
 import httpx
 
 from src.config import TelegramConfig
-from src.sources.telegram import fetch_all_telegram, fetch_telegram_channel
+from src.sources.telegram import (
+    extract_outbound_job_urls,
+    extract_telegram_company,
+    fetch_all_telegram,
+    fetch_telegram_channel,
+)
 
 SAMPLE_HTML = """
 <div class="tgme_widget_message_wrap">
@@ -120,3 +125,27 @@ def test_fetch_all_telegram_filters_stale_messages() -> None:
 
     assert errors == []
     assert [j.canonical_url for j in jobs] == ["https://t.me/egyptjobs/20"]
+
+
+def test_telegram_extracts_outbound_job_urls_and_company() -> None:
+    text = (
+        "LamdaX is offering a 6-month remote internship program.\n"
+        "Links:\n"
+        "- https://apply.workable.com/lamdax/j/ABC123/?utm_source=tg\n"
+        "- https://wuzzuf.net/ar/internship/xyz-backend-cairo-egypt/\n"
+        "- https://docs.google.com/forms/d/123"
+    )
+    urls = extract_outbound_job_urls(text)
+    assert urls == [
+        "https://apply.workable.com/lamdax/j/ABC123",
+        "https://wuzzuf.net/internship/xyz-backend-cairo-egypt",
+    ]
+    assert extract_telegram_company(text, urls, "cs_internships") == "lamdax"
+    assert (
+        extract_telegram_company("Acme Corp is hiring a Python Intern", [], "cs_internships")
+        == "Acme Corp"
+    )
+    assert (
+        extract_telegram_company("We are hiring a Python Intern", [], "cs_internships")
+        == "cs_internships"
+    )

@@ -29,7 +29,7 @@ from src.sources.ats import FETCHERS, fetch_all_ats
 from src.sources.portals import fetch_all_portals
 from src.sources.scraper import scrape_jobs
 from src.sources.searxng import fetch_all_searxng
-from src.sources.telegram import fetch_all_telegram
+from src.sources.telegram import extract_outbound_job_urls, fetch_all_telegram
 
 logger = logging.getLogger(__name__)
 
@@ -338,6 +338,13 @@ def run(
                 ):
                     stats.skipped_duplicate_count += 1
                     continue
+
+                # Deduplicate Telegram posts pointing at an ATS/board URL already seen.
+                if job.source == "telegram":
+                    outbound_urls = extract_outbound_job_urls(job.description_text)
+                    if any(url in batch_urls or db.is_seen(url) for url in outbound_urls):
+                        stats.skipped_duplicate_count += 1
+                        continue
 
                 batch_urls.add(job.canonical_url)
                 batch_hashes.add(job.dedup_hash)

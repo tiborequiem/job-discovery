@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -17,6 +18,86 @@ _LOCATION_LINE_RE = re.compile(
     r"(?:^|\n)\s*(?:📍\s*)?(?:\[\s*)?location\s*:\s*([^\]\n]+)",
     re.IGNORECASE,
 )
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>'\"\)\]]+", re.IGNORECASE)
+_ATS_SLUG_HOSTS = frozenset({
+    "boards.greenhouse.io",
+    "job-boards.greenhouse.io",
+    "jobs.lever.co",
+    "jobs.ashbyhq.com",
+    "apply.workable.com",
+})
+_JOB_BOARD_HOST_SUFFIXES = (
+    "greenhouse.io",
+    "jobs.lever.co",
+    "jobs.ashbyhq.com",
+    "apply.workable.com",
+    "bamboohr.com",
+    "wuzzuf.net",
+    "theintern.app",
+    "amazon.jobs",
+    "myworkdayjobs.com",
+    "eightfold.ai",
+)
+_COMPANY_HIRING_RE = re.compile(
+    r"(?:^|\n)\s*([A-Z][A-Za-z0-9&.\-]{1,30}(?:\s+[A-Z][A-Za-z0-9&.\-]{1,20}){0,2})"
+    r"\s+is\s+(?:hiring|offering|looking\s+for)\b"
+)
+_COMPANY_STOPWORDS = frozenset({
+    "we",
+    "we're",
+    "our",
+    "they",
+    "this",
+    "that",
+    "here",
+    "now",
+    "company",
+    "team",
+    "anyone",
+    "someone",
+    "if",
+})
+
+
+def extract_outbound_job_urls(text: str) -> list[str]:
+    """Extract normalized ATS or known job-board URLs embedded in a Telegram post."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _URL_IN_TEXT_RE.findall(text or ""):
+        cleaned = match.rstrip(".,;:!?")
+        host = (urlparse(cleaned).hostname or "").lower()
+        if not host:
+            continue
+        if any(host == suffix or host.endswith(f".{suffix}") for suffix in _JOB_BOARD_HOST_SUFFIXES):
+            norm = normalize_url(cleaned)
+            if norm not in seen:
+                seen.add(norm)
+                found.append(norm)
+    return found
+
+
+def extract_telegram_company(
+    text: str,
+    outbound_urls: list[str],
+    default_company: str,
+) -> str:
+    """Infer company name from outbound ATS links or clear hiring lines; else channel slug."""
+    for url in outbound_urls:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if host in _ATS_SLUG_HOSTS:
+            parts = [p for p in parsed.path.split("/") if p]
+            if parts:
+                return parts[0]
+        if host.endswith(".bamboohr.com"):
+            return host.split(".")[0]
+
+    match = _COMPANY_HIRING_RE.search(text or "")
+    if match:
+        candidate = match.group(1).strip()
+        if candidate.lower() not in _COMPANY_STOPWORDS:
+            return candidate
+    return default_company
 
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -168,13 +249,15 @@ def fetch_telegram_channel(
         if links:
             description = f"{text}\n\nLinks:\n" + "\n".join(f"- {lnk}" for lnk in links)
 
+        outbound_job_urls = extract_outbound_job_urls(description)
+        company = extract_telegram_company(text, outbound_job_urls, slug)
         post_url = normalize_url(f"https://t.me/{post_id}")
         jobs.append(
             RawJob(
                 canonical_url=post_url,
-                dedup_hash=compute_dedup_hash(slug, title, location),
+                dedup_hash=compute_dedup_hash(company, title, location),
                 source="telegram",
-                company=slug,
+                company=company,
                 title=title,
                 location=location,
                 description_text=description,

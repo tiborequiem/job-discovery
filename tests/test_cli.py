@@ -474,3 +474,52 @@ searxng:
         assert row is not None
         assert row["status"] == "filtered_out"
         assert "no longer available" in (row["error"] or "").lower()
+
+
+def test_cli_run_deduplicates_telegram_with_seen_outbound_ats_url(tmp_path: Path, monkeypatch) -> None:
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        """
+target_roles: ["Backend Intern"]
+filters:
+  include_title_keywords: ["intern"]
+  allow_empty_location: true
+ats_boards:
+  workable: ["lamdax"]
+telegram:
+  enabled: true
+  channels: ["cs_internships"]
+""",
+        encoding="utf-8",
+    )
+    db_file = tmp_path / "jobs.db"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+
+    workable_url = "https://apply.workable.com/lamdax/j/ABC123"
+    ats_job = RawJob(
+        canonical_url=workable_url,
+        dedup_hash=compute_dedup_hash("lamdax", "Software Intern", "Remote"),
+        source="workable",
+        company="lamdax",
+        title="Software Intern",
+        location="Remote",
+        description_text="Workable posting",
+    )
+    tg_job = RawJob(
+        canonical_url="https://t.me/cs_internships/999",
+        dedup_hash=compute_dedup_hash("lamdax", "LamdaX Remote Internship", ""),
+        source="telegram",
+        company="lamdax",
+        title="LamdaX Remote Internship",
+        location="",
+        description_text=f"Apply here:\n{workable_url}/?utm_source=tg",
+    )
+
+    monkeypatch.setattr("src.cli.fetch_all_ats", lambda *args, **kwargs: ([ats_job], []))
+    monkeypatch.setattr("src.cli.fetch_all_telegram", lambda *args, **kwargs: ([tg_job], []))
+
+    res = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run", "--sources", "ats,telegram"])
+    assert res.exit_code == 0, res.output
+    assert "Discovered: 2" in res.stdout
+    assert "Duplicates skipped: 1" in res.stdout
+    assert "Candidates kept: 1" in res.stdout
