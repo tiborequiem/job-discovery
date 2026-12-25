@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Sequence
 from urllib.parse import urlparse
@@ -16,8 +17,34 @@ ALWAYS_BLOCKED_DOMAINS = frozenset({"linkedin.com", "indeed.com"})
 _STRIP_SUBDOMAINS = ("www.", "jobs.", "careers.", "apply.", "boards.")
 
 
+_ATS_SLUG_HOSTS = frozenset({
+    "boards.greenhouse.io",
+    "job-boards.greenhouse.io",
+    "jobs.lever.co",
+    "jobs.ashbyhq.com",
+    "apply.workable.com",
+})
+_NON_LISTING_PATHS = frozenset({
+    "",
+    "/",
+    "/careers",
+    "/jobs",
+    "/jobs/career",
+    "/jobs/careers",
+    "/search",
+})
+_TITLE_AT_COMPANY_RE = re.compile(
+    r"(?:\bat\b|@)\s+([A-Za-z0-9][A-Za-z0-9&.'()\- ]{1,45}?)(?:\s*(?:[|\-—–]|on\s+wuzzuf|$))",
+    re.IGNORECASE,
+)
+_CAREERS_AT_RE = re.compile(
+    r"\bcareers\s+at\s+([A-Za-z0-9][A-Za-z0-9&.'()\- ]{1,45}?)(?:\s*(?:[|\-—–]|$))",
+    re.IGNORECASE,
+)
+
+
 def is_non_listing_url(url: str) -> bool:
-    """Return True if URL is an aggregate search/directory page rather than a single job."""
+    """Return True if URL is an aggregate search/directory/root page rather than a single job."""
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
     path = (parsed.path or "").lower().rstrip("/")
@@ -29,6 +56,10 @@ def is_non_listing_url(url: str) -> bool:
         if path == "/internships" or path.startswith("/internships/"):
             return True
     if host == "jobs.apple.com" and path.endswith("/search"):
+        return True
+    if path in _NON_LISTING_PATHS:
+        return True
+    if path.endswith(("/jobs/careers", "/jobs/career", "/application")):
         return True
     return False
 
@@ -46,13 +77,39 @@ def is_blocked_url(url: str, extra_blocked: Sequence[str] = ()) -> bool:
 
 
 def _infer_company_from_url(url: str) -> str:
-    host = (urlparse(url).hostname or "").lower()
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in _ATS_SLUG_HOSTS:
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts:
+            return parts[0]
     for prefix in _STRIP_SUBDOMAINS:
         if host.startswith(prefix):
             host = host[len(prefix) :]
             break
     parts = [part for part in host.split(".") if part]
     return parts[0] if parts else "unknown"
+
+
+def infer_company(url: str, title: str = "") -> str:
+    """Extract a clean company name from ATS URL slugs or title patterns before host fallback."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in _ATS_SLUG_HOSTS:
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts:
+            return parts[0]
+
+    cleaned_title = title.strip()
+    if cleaned_title:
+        for pattern in (_CAREERS_AT_RE, _TITLE_AT_COMPANY_RE):
+            match = pattern.search(cleaned_title)
+            if match:
+                candidate = match.group(1).strip(" .,-|—–")
+                if candidate and candidate.lower() not in {"wuzzuf", "jobs", "careers"}:
+                    return candidate
+
+    return _infer_company_from_url(url)
 
 
 def _parse_published_date(value: Any) -> datetime | None:
@@ -96,7 +153,7 @@ def fetch_searxng_query(
         norm_url = normalize_url(raw_url)
         if "/internship/" in norm_url.lower() and "intern" not in title.lower():
             title = f"{title} (Internship)"
-        company = _infer_company_from_url(norm_url)
+        company = infer_company(norm_url, title)
         snippet = (item.get("content") or "").strip()
         posted_at = _parse_published_date(item.get("publishedDate"))
 

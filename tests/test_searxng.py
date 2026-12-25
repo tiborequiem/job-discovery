@@ -10,6 +10,7 @@ from src.config import SearxngConfig
 from src.sources.searxng import (
     fetch_all_searxng,
     fetch_searxng_query,
+    infer_company,
     is_blocked_url,
     is_non_listing_url,
 )
@@ -108,7 +109,11 @@ def test_searxng_filters_non_listing_pages_and_marks_internship_urls() -> None:
     assert is_non_listing_url("https://wuzzuf.net/a/Backend-Intern-Jobs-in-Egypt")
     assert is_non_listing_url("https://theintern.app/internships/cairo")
     assert is_non_listing_url("https://jobs.apple.com/en-eg/search?team=internships")
+    assert is_non_listing_url("https://www.blink22.com/careers")
+    assert is_non_listing_url("https://centrocdx.zohorecruit.com/jobs/Careers")
+    assert is_non_listing_url("https://apply.workable.com/esr-group/j/123/application")
     assert not is_non_listing_url("https://wuzzuf.net/internship/abc-backend-cairo-egypt")
+    assert not is_non_listing_url("https://apply.workable.com/lamdax/j/ABC123")
 
     payload = {
         "results": [
@@ -133,4 +138,31 @@ def test_searxng_filters_non_listing_pages_and_marks_internship_urls() -> None:
 
     assert len(jobs) == 1
     assert jobs[0].canonical_url == "https://wuzzuf.net/internship/abc123-backend-developer-cairo-egypt"
+    assert jobs[0].company == "Reservya"
     assert jobs[0].title == "Backend Developer at Reservya | Wuzzuf (Internship)"
+
+
+def test_infer_company_from_ats_slugs_and_titles() -> None:
+    assert infer_company("https://jobs.ashbyhq.com/yottalabs/abc-123", "ML Intern") == "yottalabs"
+    assert infer_company("https://apply.workable.com/lamdax/j/XYZ", "Intern") == "lamdax"
+    assert (
+        infer_company(
+            "https://wuzzuf.net/internship/xyz-ai-intern",
+            "AI Engineer Intern at Exab | Nasr City, Cairo on Wuzzuf",
+        )
+        == "Exab"
+    )
+    assert (
+        infer_company(
+            "https://example.com/job/1",
+            "Research Engineer Intern @ Yotta Labs - Jobs",
+        )
+        == "Yotta Labs"
+    )
+    assert (
+        infer_company(
+            "https://parlex.ai/careers/ml",
+            "ML Intern — Careers at Parlex AI",
+        )
+        == "Parlex AI"
+    )

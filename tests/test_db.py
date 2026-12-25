@@ -33,6 +33,13 @@ def test_normalize_url_strips_tracking_and_trailing_slash() -> None:
     assert normalize_url(raw) == "https://boards.greenhouse.io/acme/jobs/123?gh_jid=999"
 
 
+def test_normalize_url_collapses_wuzzuf_arabic_and_english_internship_mirrors() -> None:
+    ar = "https://wuzzuf.net/ar/internship/abc123-ml-intern-cairo-egypt/?utm_source=searxng"
+    en = "https://www.wuzzuf.net/internship/abc123-ml-intern-cairo-egypt/"
+    assert normalize_url(ar) == "https://wuzzuf.net/internship/abc123-ml-intern-cairo-egypt"
+    assert normalize_url(en) == normalize_url(ar)
+
+
 def test_database_dedup_by_url_and_secondary_hash(tmp_path: Path) -> None:
     db_file = tmp_path / "jobs.db"
     job1 = _make_job("https://boards.greenhouse.io/acme/jobs/123?utm_source=x")

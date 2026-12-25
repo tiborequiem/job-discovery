@@ -116,6 +116,14 @@ def normalize_url(url: str) -> str:
     netloc = parsed.netloc.lower()
     path = parsed.path.rstrip("/") or "/"
 
+    # Collapse Arabic/English Wuzzuf internship mirrors onto a single canonical URL.
+    if netloc in {"wuzzuf.net", "www.wuzzuf.net"}:
+        if path.startswith("/ar/internship/"):
+            netloc = "wuzzuf.net"
+            path = path[3:]
+        elif path.startswith("/internship/"):
+            netloc = "wuzzuf.net"
+
     filtered_query = [
         (k, v)
         for k, v in parse_qsl(parsed.query, keep_blank_values=False)
