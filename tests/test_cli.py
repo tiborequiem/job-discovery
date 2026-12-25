@@ -260,7 +260,17 @@ def test_cli_run_scrapes_only_unseen_prefiltered_searxng_urls(tmp_path: Path, mo
 
     def fake_scrape_jobs(jobs_to_scrape, **kwargs):
         scraped_urls.extend(j.canonical_url for j in jobs_to_scrape)
-        return [j.model_copy(update={"description_text": "Scraped Markdown"}) for j in jobs_to_scrape], []
+        return [
+            j.model_copy(
+                update={
+                    "description_text": (
+                        "Scraped Markdown: Senior Backend Engineer role building reliable Python APIs, "
+                        "distributed workers, and SQLite/PostgreSQL data pipelines remotely."
+                    )
+                }
+            )
+            for j in jobs_to_scrape
+        ], []
 
     monkeypatch.setattr("src.cli.scrape_jobs", fake_scrape_jobs)
 
@@ -404,3 +414,63 @@ def test_cli_run_exits_gracefully_when_pipeline_lock_held(tmp_path: Path, monkey
         assert res.exit_code == 0
         assert "pipeline lock" in res.output.lower()
         ats_mock.assert_not_called()
+
+
+def test_cli_run_post_scrape_rejects_dead_searxng_pages(tmp_path: Path, monkeypatch) -> None:
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        """
+target_roles: ["Backend Intern"]
+filters:
+  include_title_keywords: ["intern"]
+  allow_empty_location: true
+  exclude_content_patterns: ["convention de stage"]
+searxng:
+  enabled: true
+  queries: ["backend intern"]
+""",
+        encoding="utf-8",
+    )
+    db_file = tmp_path / "jobs.db"
+    out_dir = tmp_path / "output"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    monkeypatch.setenv("OUTPUT_DIR", str(out_dir))
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test-key")
+
+    sx_job = RawJob(
+        canonical_url="https://apply.workable.com/acme/j/123",
+        dedup_hash=compute_dedup_hash("acme", "Backend Intern", ""),
+        source="searxng",
+        company="acme",
+        title="Backend Intern",
+        location="",
+        description_text="Snippet",
+    )
+    dead_scraped = sx_job.model_copy(
+        update={
+            "description_text": (
+                "This job is no longer available. Please explore other open positions "
+                "on our careers portal and check back later for new internship cohorts."
+            )
+        }
+    )
+
+    monkeypatch.setattr("src.cli.fetch_all_searxng", lambda *args, **kwargs: ([sx_job], []))
+    monkeypatch.setattr("src.cli.scrape_jobs", lambda *args, **kwargs: ([dead_scraped], []))
+    llm_cls = MagicMock()
+    monkeypatch.setattr("src.cli.LLMClient", llm_cls)
+
+    res = runner.invoke(app, ["run", "--config", str(cfg), "--sources", "searxng"])
+    assert res.exit_code == 0, res.output
+    assert "Filtered out: 1" in res.stdout
+    assert "Extracted: 0" in res.stdout
+    llm_cls.assert_not_called()
+
+    with Database(db_file) as db:
+        row = db.conn.execute(
+            "SELECT status, error FROM seen_jobs WHERE canonical_url = ?",
+            (sx_job.canonical_url,),
+        ).fetchone()
+        assert row is not None
+        assert row["status"] == "filtered_out"
+        assert "no longer available" in (row["error"] or "").lower()

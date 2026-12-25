@@ -22,7 +22,7 @@ from src.apply.tailor import tailor_resume_for_job
 from src.config import AppConfig, EnvSettings, load_settings
 from src.db import Database
 from src.digest import write_daily_digest
-from src.filters import passes_prefilter
+from src.filters import passes_post_scrape_filter, passes_prefilter
 from src.llm import LLMClient, LLMConfigError
 from src.models import RawJob, RunStats
 from src.sources.ats import FETCHERS, fetch_all_ats
@@ -380,6 +380,11 @@ def run(
                             blocked_domains=app_cfg.searxng.blocked_domains,
                         )
                         for job in scraped_jobs:
+                            post_ok, post_reason = passes_post_scrape_filter(job, app_cfg.filters)
+                            if not post_ok:
+                                db.record_job(job, status="filtered_out", error=post_reason)
+                                stats.filtered_out_count += 1
+                                continue
                             db.record_job(job, status="discovered")
                         for job, err in scrape_failures:
                             db.record_job(job, status="failed", error=err)

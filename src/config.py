@@ -44,7 +44,10 @@ class FilterConfig(BaseModel):
     """Deterministic pre-filter rules applied before scraping or LLM calls."""
 
     include_title_keywords: list[str] = Field(default_factory=list)
+    required_role_keywords: list[str] = Field(default_factory=list)
     exclude_title_keywords: list[str] = Field(default_factory=list)
+    exclude_content_patterns: list[str] = Field(default_factory=list)
+    reject_remote_region_hints: list[str] = Field(default_factory=list)
     locations: list[str] = Field(default_factory=list)
     allow_empty_location: bool = True
     max_age_days: int | None = Field(default=14, ge=1)

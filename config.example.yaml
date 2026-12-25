@@ -12,6 +12,7 @@ filters:
     - "systems"
     - "infrastructure"
     - "api"
+  required_role_keywords: []
   exclude_title_keywords:
     - "intern"
     - "internship"
@@ -20,7 +21,24 @@ filters:
     - "marketing"
     - "account executive"
     - "director"
-    - "vp "
+    - "vp"
+    - "telesales"
+    - "editorial"
+    - "copy editing"
+    - "policy"
+    - "asset management"
+  exclude_content_patterns:
+    - "requires us citizenship"
+    - "us citizen or permanent resident"
+    - "must be authorized to work in the united states"
+    - "active security clearance"
+  reject_remote_region_hints:
+    - "us only"
+    - "united states only"
+    - "usa only"
+    - "uk only"
+    - "eu only"
+    - "canada only"
   locations:
     - "remote"
     - "europe"
