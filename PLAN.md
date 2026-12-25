@@ -13,6 +13,7 @@
 - [x] **Phase 7A:** Search precision filters (word-boundary matching, two-part role gate, foreign remote-region guard, Telegram full-text include match, post-scrape dead/ineligible reject pass, and tuned `config.example.yaml`)
 - [x] **Phase 7B:** SearXNG precision (`is_non_listing_url` root/application guards, ATS slug + title `infer_company`, Wuzzuf `/ar/internship/` canonicalization)
 - [x] **Phase 7C:** Telegram outbound job-board URL extraction, company inference, and cross-source dedup in `cli.py`
+- [x] **Phase 7D:** Feedback calibration loop from `saved`/`applied`/`hidden` status in `llm.py` + source signal/noise diagnostics in `cli.py stats`
 
 ## Phase Notes
 - **Phase 1 (Complete):** Created project scaffold in `/home/abdulrahman/.gemini/antigravity/scratch/job-discovery`, implemented `models.py`, `config.py`, `db.py`, `filters.py`, `sources/ats.py`, and `cli.py`, and verified `16 passed` via `uv run pytest -q` and `uv run python -m src.cli --help`.
@@ -27,3 +28,4 @@
 - **Phase 7A (Complete):** Extended `FilterConfig` (`required_role_keywords`, `exclude_content_patterns`, `reject_remote_region_hints`) in `src/config.py`; upgraded `src/filters.py` with word-boundary `matches_keyword`, two-part role gating, foreign remote-region rejection, Telegram full-text include matching, and `passes_post_scrape_filter`; wired post-scrape filtering into `src/cli.py`; updated `config.example.yaml` (and live `config.yaml`) and tests in `tests/test_filters.py` and `tests/test_cli.py`.
 - **Phase 7B (Complete):** Collapsed Wuzzuf `/ar/internship/` and `www.wuzzuf.net` URLs in `normalize_url` (`src/db.py`); expanded `is_non_listing_url` to drop career root and `/application` pages and added `infer_company` (ATS slugs + `at`/`@`/`Careers at` title parsing) in `src/sources/searxng.py`; added tests in `tests/test_db.py` and `tests/test_searxng.py`.
 - **Phase 7C (Complete):** Added `extract_outbound_job_urls` and `extract_telegram_company` in `src/sources/telegram.py`; wired cross-source outbound URL deduplication into `src/cli.py`; added tests in `tests/test_telegram.py` and `tests/test_cli.py`.
+- **Phase 7D (Complete):** Added `get_feedback_examples` and `get_source_quality_stats` in `src/db.py` (no schema changes); tightened `SYSTEM_PROMPT` scoring rules and added optional calibration examples to `build_user_prompt` / `LLMClient` in `src/llm.py`; wired feedback loading into `src/cli.py run` and source signal/noise breakdown into `src/cli.py stats`; added tests in `tests/test_db.py` and `tests/test_llm.py`.

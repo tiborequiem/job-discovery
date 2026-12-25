@@ -403,8 +403,14 @@ def run(
                     limit=env.max_llm_calls_per_run,
                 )
                 if pending_jobs:
+                    feedback = db.get_feedback_examples()
+                    has_feedback = bool(feedback["positive"] or feedback["negative"])
                     try:
-                        llm = LLMClient(env, app_cfg)
+                        llm = (
+                            LLMClient(env, app_cfg, feedback_examples=feedback)
+                            if has_feedback
+                            else LLMClient(env, app_cfg)
+                        )
                     except LLMConfigError as exc:
                         db.finish_run(stats)
                         typer.echo(f"ERROR: {exc}", err=True)
@@ -540,6 +546,7 @@ def stats(
     env, _ = load_settings(config_path=config_path)
     with Database(env.db_path) as db:
         summary = db.get_stats()
+        quality = db.get_source_quality_stats()
 
     typer.echo(f"Database: {env.db_path}")
     typer.echo(f"Total jobs tracked: {summary['total_jobs']}")
@@ -549,6 +556,19 @@ def stats(
         f"Tokens (prompt/completion): "
         f"{summary['total_prompt_tokens']} / {summary['total_completion_tokens']}"
     )
+    if quality["by_source"]:
+        typer.echo("Source signal (>=7) / noise (<=3):")
+        for src, vals in quality["by_source"].items():
+            typer.echo(
+                f"  - {src}: extracted={vals['extracted']} | high={vals['high']} "
+                f"| low={vals['low']} | hit_rate={vals['hit_rate_pct']}%"
+            )
+    if quality["noisy_searxng_domains"]:
+        typer.echo("Noisiest SearXNG domains (score <=3):")
+        for item in quality["noisy_searxng_domains"]:
+            typer.echo(
+                f"  - {item['domain']}: low={item['low']}/{item['total']} (high={item['high']})"
+            )
 
 
 @app.command("apply-queue")

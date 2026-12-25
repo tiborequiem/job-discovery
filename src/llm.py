@@ -39,6 +39,10 @@ Return ONLY a valid JSON object (no markdown commentary) with these exact keys:
 SYSTEM_PROMPT = """You are a precise technical job analyst.
 Extract structured job information and score role fit based strictly on the provided job posting and candidate preferences.
 
+Scoring rules:
+- Score 1/10 if the posting is closed/404, an aggregate search results page, requires relocation or work authorization outside the candidate's allowed locations, requires a completed degree/PhD/seniority the candidate lacks, or is unrelated to the target roles.
+- Score 8-10/10 only for genuine, active matches on role focus, seniority, and location eligibility.
+
 Return ONLY a valid JSON object (no markdown commentary) with these exact keys:
 {
   "location": "string (confirmed location or empty string)",
@@ -134,7 +138,30 @@ def parse_json_payload(content: str) -> dict[str, Any]:
     raise ValueError(f"Failed to parse JSON object from LLM response: {last_err}")
 
 
-def build_user_prompt(job: RawJob, app_cfg: AppConfig) -> str:
+def _format_feedback_block(feedback_examples: dict[str, list[dict[str, Any]]] | None) -> str:
+    if not feedback_examples:
+        return ""
+    lines: list[str] = []
+    positive = feedback_examples.get("positive") or []
+    negative = feedback_examples.get("negative") or []
+    if positive:
+        lines.append("Previously Liked/Applied Roles (score similar roles higher):")
+        for item in positive[:5]:
+            loc = item.get("location") or "Unspecified"
+            lines.append(f"- {item.get('title', '')} @ {item.get('company', '')} ({loc})")
+    if negative:
+        lines.append("Previously Hidden/Rejected Roles (score similar roles lower):")
+        for item in negative[:5]:
+            loc = item.get("location") or "Unspecified"
+            lines.append(f"- {item.get('title', '')} @ {item.get('company', '')} ({loc})")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def build_user_prompt(
+    job: RawJob,
+    app_cfg: AppConfig,
+    feedback_examples: dict[str, list[dict[str, Any]]] | None = None,
+) -> str:
     """Build the user prompt for a single job using `config.yaml` preferences."""
     target_roles = ", ".join(app_cfg.target_roles) if app_cfg.target_roles else "Any software engineering role"
     preferred_locations = (
@@ -145,12 +172,14 @@ def build_user_prompt(job: RawJob, app_cfg: AppConfig) -> str:
         if app_cfg.candidate_profile.strip()
         else ""
     )
+    feedback_block = _format_feedback_block(feedback_examples)
     truncated_desc = truncate_description(job.description_text, app_cfg.limits.max_input_chars)
 
     return (
         f"Candidate Target Roles: {target_roles}\n"
         f"Preferred Locations: {preferred_locations}\n"
-        f"{profile_line}\n"
+        f"{profile_line}"
+        f"{feedback_block}\n"
         f"Company: {job.company}\n"
         f"Title: {job.title}\n"
         f"Listed Location: {job.location or 'Unspecified'}\n"
@@ -211,9 +240,11 @@ class LLMClient:
         triage_client: Any | None = None,
         model: str | None = None,
         max_retries: int = MAX_RETRIES_CAP,
+        feedback_examples: dict[str, list[dict[str, Any]]] | None = None,
     ) -> None:
         self.env = env
         self.app_cfg = app_cfg
+        self.feedback_examples = feedback_examples
         self.triage_model = env.triage_model.strip()
         self.two_tier_enabled = bool(self.triage_model)
         ranker_default = env.ranker_model.strip() or env.llm_model.strip()
@@ -342,7 +373,7 @@ class LLMClient:
 
     def extract_job(self, job: RawJob) -> ExtractionResult:
         """Extract and validate a single `JobPosting` (with optional Tier 1 triage)."""
-        prompt = build_user_prompt(job, self.app_cfg)
+        prompt = build_user_prompt(job, self.app_cfg, feedback_examples=self.feedback_examples)
         total_p = 0
         total_c = 0
         total_calls = 0

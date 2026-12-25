@@ -118,6 +118,23 @@ def test_parse_json_payload_variants() -> None:
         parse_json_payload("not json at all")
 
 
+def test_build_user_prompt_includes_feedback_examples() -> None:
+    from src.llm import build_user_prompt
+
+    prompt = build_user_prompt(
+        _make_job(),
+        _make_app_cfg(),
+        feedback_examples={
+            "positive": [{"company": "Exab", "title": "AI Intern", "location": "Cairo"}],
+            "negative": [{"company": "Acme", "title": "Copy Intern", "location": "US"}],
+        },
+    )
+    assert "Previously Liked/Applied Roles" in prompt
+    assert "AI Intern @ Exab (Cairo)" in prompt
+    assert "Previously Hidden/Rejected Roles" in prompt
+    assert "Copy Intern @ Acme (US)" in prompt
+
+
 def test_llm_client_requires_config_and_caps_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(LLMConfigError):
         LLMClient(_make_env(llm_model=""), _make_app_cfg())

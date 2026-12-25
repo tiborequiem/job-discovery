@@ -242,3 +242,50 @@ def test_database_current_run_filtering(tmp_path: Path) -> None:
         active_res = db.query_extracted_jobs(user_status="active")
         flags = {j["title"]: j["is_current_run"] for j in active_res["jobs"]}
         assert flags == {"Older Run Intern": False, "Current Run Intern": True}
+
+
+def test_database_feedback_examples_and_source_quality_stats(tmp_path: Path) -> None:
+    db_file = tmp_path / "quality.db"
+    good = _make_job("https://wuzzuf.net/internship/1-ai-intern", "Exab", "AI Intern", "Cairo").model_copy(
+        update={"source": "searxng"}
+    )
+    bad = _make_job("https://jobs.ashbyhq.com/foo/2", "foo", "Copy Intern", "Remote").model_copy(
+        update={"source": "searxng"}
+    )
+    tg = _make_job("https://t.me/cs_internships/3", "lamdax", "SWE Intern", "Remote").model_copy(
+        update={"source": "telegram"}
+    )
+
+    with Database(db_file) as db:
+        for job, score in ((good, 9), (bad, 1), (tg, 8)):
+            db.record_job(job, status="discovered")
+            db.mark_status(
+                job.canonical_url,
+                "extracted",
+                posting=JobPosting(
+                    canonical_url=job.canonical_url,
+                    company=job.company,
+                    title=job.title,
+                    location=job.location,
+                    remote_policy="remote",
+                    fit_score=score,
+                    summary="Summary.",
+                ),
+            )
+        db.set_user_status(good.canonical_url, "saved")
+        db.set_user_status(bad.canonical_url, "hidden")
+
+        feedback = db.get_feedback_examples(limit=5)
+        assert [i["title"] for i in feedback["positive"]] == ["AI Intern"]
+        assert [i["title"] for i in feedback["negative"]] == ["Copy Intern"]
+
+        quality = db.get_source_quality_stats()
+        assert quality["by_source"]["searxng"] == {
+            "extracted": 2,
+            "high": 1,
+            "low": 1,
+            "hit_rate_pct": 50.0,
+        }
+        assert quality["by_source"]["telegram"]["hit_rate_pct"] == 100.0
+        assert quality["noisy_searxng_domains"][0]["domain"] == "jobs.ashbyhq.com"
+        assert quality["noisy_searxng_domains"][0]["low"] == 1

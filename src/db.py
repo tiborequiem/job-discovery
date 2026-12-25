@@ -1092,3 +1092,101 @@ class Database:
         )
         self.conn.commit()
         return cursor.rowcount > 0
+
+    def get_feedback_examples(self, limit: int = 5) -> dict[str, list[dict[str, Any]]]:
+        """Return recent positive (`saved`/`applied`) and negative (`hidden`) job examples."""
+        def _fetch(statuses: tuple[str, ...]) -> list[dict[str, Any]]:
+            placeholders = ",".join("?" for _ in statuses)
+            rows = self.conn.execute(
+                f"""
+                SELECT company, title, location, source, extracted_json
+                FROM seen_jobs
+                WHERE status = 'extracted' AND user_status IN ({placeholders})
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (*statuses, limit),
+            ).fetchall()
+            items: list[dict[str, Any]] = []
+            for row in rows:
+                score = None
+                if row["extracted_json"]:
+                    try:
+                        score = json.loads(row["extracted_json"]).get("fit_score")
+                    except (TypeError, ValueError):
+                        score = None
+                items.append(
+                    {
+                        "company": row["company"],
+                        "title": row["title"],
+                        "location": row["location"],
+                        "source": row["source"],
+                        "fit_score": score,
+                    }
+                )
+            return items
+
+        return {
+            "positive": _fetch(("saved", "applied")),
+            "negative": _fetch(("hidden",)),
+        }
+
+    def get_source_quality_stats(self, top_domains: int = 8) -> dict[str, Any]:
+        """Compute per-source extracted signal/noise ratios and lowest-scoring SearXNG domains."""
+        rows = self.conn.execute(
+            """
+            SELECT source, canonical_url, extracted_json
+            FROM seen_jobs
+            WHERE status = 'extracted'
+            """
+        ).fetchall()
+
+        by_source: dict[str, dict[str, Any]] = {}
+        domain_stats: dict[str, dict[str, int]] = {}
+        for row in rows:
+            src = str(row["source"])
+            score: int | None = None
+            if row["extracted_json"]:
+                try:
+                    raw_score = json.loads(row["extracted_json"]).get("fit_score")
+                    score = int(raw_score) if raw_score is not None else None
+                except (TypeError, ValueError):
+                    score = None
+
+            bucket = by_source.setdefault(
+                src, {"extracted": 0, "high": 0, "low": 0, "hit_rate_pct": 0.0}
+            )
+            bucket["extracted"] += 1
+            if score is not None and score >= 7:
+                bucket["high"] += 1
+            elif score is not None and score <= 3:
+                bucket["low"] += 1
+
+            if src == "searxng":
+                host = (urlparse(str(row["canonical_url"])).hostname or "").lower()
+                if host:
+                    d_bucket = domain_stats.setdefault(host, {"total": 0, "high": 0, "low": 0})
+                    d_bucket["total"] += 1
+                    if score is not None and score >= 7:
+                        d_bucket["high"] += 1
+                    elif score is not None and score <= 3:
+                        d_bucket["low"] += 1
+
+        for bucket in by_source.values():
+            total = bucket["extracted"]
+            bucket["hit_rate_pct"] = round((bucket["high"] / total) * 100.0, 1) if total else 0.0
+
+        noisy_domains = sorted(
+            (
+                {"domain": host, **vals}
+                for host, vals in domain_stats.items()
+                if vals["low"] > 0
+            ),
+            key=lambda item: (item["low"], item["total"], -item["high"]),
+            reverse=True,
+        )[:top_domains]
+
+        return {
+            "by_source": dict(sorted(by_source.items())),
+            "noisy_searxng_domains": noisy_domains,
+        }
