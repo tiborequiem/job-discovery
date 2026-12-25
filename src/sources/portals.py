@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 import re
 import time
@@ -23,6 +24,8 @@ from src.config import (
 from src.db import compute_dedup_hash, normalize_url
 from src.models import RawJob
 from src.sources.ats import html_to_text
+
+logger = logging.getLogger(__name__)
 
 _LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.IGNORECASE)
 _LD_JSON_RE = re.compile(
@@ -416,8 +419,26 @@ def fetch_workday_portal(
                 },
                 headers=headers,
             )
+            if resp.is_redirect:
+                location = resp.headers.get("location", "unknown")
+                logger.warning(
+                    "Workday portal %s redirected (HTTP %s -> %s); skipping.",
+                    cfg.name,
+                    resp.status_code,
+                    location,
+                )
+                return jobs
             resp.raise_for_status()
-            payload: dict[str, Any] = resp.json()
+            try:
+                payload: dict[str, Any] = resp.json()
+            except ValueError:
+                logger.warning(
+                    "Workday portal %s returned non-JSON response (HTTP %s, content-type=%s); skipping.",
+                    cfg.name,
+                    resp.status_code,
+                    resp.headers.get("content-type", "unknown"),
+                )
+                return jobs
             postings = payload.get("jobPostings") or []
             total = int(payload.get("total") or 0)
             if not postings:

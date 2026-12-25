@@ -386,3 +386,27 @@ def test_fetch_eightfold_paces_between_queries() -> None:
     assert calls == 3
     assert sleeps[0] == 3.0  # Retry-After from first 429
     assert 1.5 <= sleeps[1] <= 3.0  # Pacing gap before second query
+
+
+def test_fetch_workday_skips_redirect_and_non_json_responses() -> None:
+    cfg = WorkdayPortalConfig(
+        name="Valeo",
+        base_url="https://valeo.wd3.myworkdayjobs.com",
+        tenant="valeo",
+        site_id="valeo_jobs",
+        search_texts=["Cairo"],
+    )
+
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(302, headers={"location": "https://valeo.com/maintenance"})
+        )
+    ) as client:
+        assert fetch_workday_portal(client, cfg) == []
+
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, text="<html>maintenance</html>", headers={"content-type": "text/html"})
+        )
+    ) as client:
+        assert fetch_workday_portal(client, cfg) == []
